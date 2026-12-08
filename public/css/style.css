@@ -603,6 +603,26 @@ body {
   font-size: 15px;
   color: var(--text-muted);
 }
+.rooms-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.btn-clear-rooms {
+  font-size: 12px;
+  font-weight: 700;
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  padding: 3px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+.btn-clear-rooms:hover {
+  background: rgba(220, 38, 38, 0.16);
+  transform: translateY(-1px);
+}
 .rooms-count-badge {
   font-size: 12px;
   font-weight: 700;

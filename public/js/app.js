@@ -189,8 +189,53 @@ let activeRoomFilter = 'all';
 
 const roomSearchInput = document.getElementById('roomSearchInput');
 const btnClearRoomSearch = document.getElementById('btnClearRoomSearch');
+const btnClearRoomsList = document.getElementById('btnClearRoomsList');
 const roomFilterPills = document.getElementById('roomFilterPills');
 const roomsCountBadge = document.getElementById('roomsCountBadge');
+
+function getHiddenRooms() {
+  try {
+    const raw = localStorage.getItem('ludo_hidden_rooms');
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+
+function saveHiddenRooms(set) {
+  try {
+    localStorage.setItem('ludo_hidden_rooms', JSON.stringify(Array.from(set)));
+  } catch (e) { /* ignore storage errors */ }
+}
+
+function hideRoomLocally(roomCode) {
+  if (!roomCode) return;
+  const hidden = getHiddenRooms();
+  hidden.add(roomCode.toUpperCase());
+  saveHiddenRooms(hidden);
+  renderRoomsList();
+}
+
+function unhideRoomLocally(roomCode) {
+  if (!roomCode) return;
+  const hidden = getHiddenRooms();
+  if (hidden.delete(roomCode.toUpperCase())) {
+    saveHiddenRooms(hidden);
+  }
+}
+
+if (btnClearRoomsList) {
+  btnClearRoomsList.addEventListener('click', () => {
+    const hidden = getHiddenRooms();
+    cachedRooms.forEach(r => {
+      const code = (r.roomId || r.id || '').toUpperCase();
+      if (code) hidden.add(code);
+    });
+    saveHiddenRooms(hidden);
+    renderRoomsList();
+  });
+}
 
 if (roomSearchInput) {
   roomSearchInput.addEventListener('input', () => {
@@ -231,8 +276,14 @@ function fetchRoomsList() {
 function renderRoomsList() {
   roomsList.innerHTML = '';
   const query = roomSearchInput ? roomSearchInput.value.trim().toUpperCase() : '';
+  const hiddenRooms = getHiddenRooms();
 
-  const filtered = cachedRooms.filter(r => {
+  const visibleRooms = cachedRooms.filter(r => {
+    const roomCode = (r.roomId || r.id || '').toUpperCase();
+    return !hiddenRooms.has(roomCode);
+  });
+
+  const filtered = visibleRooms.filter(r => {
     const roomCode = (r.roomId || r.id || '').toUpperCase();
     if (query && !roomCode.includes(query)) return false;
 
@@ -242,13 +293,17 @@ function renderRoomsList() {
     return true;
   });
 
-  if (roomsCountBadge) {
-    roomsCountBadge.textContent = filtered.length === cachedRooms.length
-      ? `${cachedRooms.length} room${cachedRooms.length === 1 ? '' : 's'}`
-      : `${filtered.length} / ${cachedRooms.length} rooms`;
+  if (btnClearRoomsList) {
+    btnClearRoomsList.style.display = visibleRooms.length > 0 ? 'inline-flex' : 'none';
   }
 
-  if (cachedRooms.length === 0) {
+  if (roomsCountBadge) {
+    roomsCountBadge.textContent = filtered.length === visibleRooms.length
+      ? `${visibleRooms.length} room${visibleRooms.length === 1 ? '' : 's'}`
+      : `${filtered.length} / ${visibleRooms.length} rooms`;
+  }
+
+  if (visibleRooms.length === 0) {
     roomsList.innerHTML = '<div class="empty-rooms">No active rooms found for rejoining. Create a new room or join with a room code above!</div>';
     return;
   }
@@ -307,6 +362,13 @@ function renderRoomsList() {
       deleteBtn.textContent = '🗑️';
       deleteBtn.addEventListener('click', () => handleDeleteRoom(roomCode));
       actionsDiv.appendChild(deleteBtn);
+    } else {
+      const clearBtn = document.createElement('button');
+      clearBtn.className = 'btn btn-secondary btn-sm';
+      clearBtn.title = 'Clear from my list';
+      clearBtn.textContent = '✕';
+      clearBtn.addEventListener('click', () => hideRoomLocally(roomCode));
+      actionsDiv.appendChild(clearBtn);
     }
 
     card.appendChild(infoDiv);
