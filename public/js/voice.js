@@ -8,6 +8,7 @@ class WebRTCVoiceManager {
   constructor() {
     this.localStream = null;
     this.peers = new Map(); // socketId -> RTCPeerConnection
+    this.pendingCandidates = new Map(); // socketId -> ICE candidates received before remote description
     this.roomId = null;
     
     // UI Elements
@@ -56,34 +57,50 @@ class WebRTCVoiceManager {
 
     // Receive an offer from another user
     socket.on('webrtc-offer', async ({ socketId, offer }) => {
+      if (!this.roomId) return;
       console.log(`🎤 Received offer from ${socketId}`);
-      const pc = await this.createPeerConnection(socketId, false);
-      await pc.setRemoteDescription(new RTCSessionDescription(offer));
-      
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      
-      socket.emit('webrtc-answer', { targetSocketId: socketId, answer });
+      try {
+        const pc = await this.createPeerConnection(socketId, false);
+        await pc.setRemoteDescription(new RTCSessionDescription(offer));
+        await this.flushPendingCandidates(socketId, pc);
+
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+
+        socket.emit('webrtc-answer', { targetSocketId: socketId, answer });
+      } catch (e) {
+        console.error('Error handling voice offer', e);
+        this.removePeer(socketId);
+      }
     });
 
     // Receive an answer from a user we sent an offer to
     socket.on('webrtc-answer', async ({ socketId, answer }) => {
       console.log(`🎤 Received answer from ${socketId}`);
       const pc = this.peers.get(socketId);
-      if (pc) {
+      if (!pc) return;
+      try {
         await pc.setRemoteDescription(new RTCSessionDescription(answer));
+        await this.flushPendingCandidates(socketId, pc);
+      } catch (e) {
+        console.error('Error handling voice answer', e);
       }
     });
 
-    // Receive ICE candidates for NAT traversal
+    // Receive ICE candidates for NAT traversal. Candidates often arrive before the remote
+    // description is applied; adding them then throws, so queue them until it is set.
     socket.on('webrtc-ice-candidate', async ({ socketId, candidate }) => {
       const pc = this.peers.get(socketId);
-      if (pc) {
-        try {
-          await pc.addIceCandidate(new RTCIceCandidate(candidate));
-        } catch (e) {
-          console.error('Error adding received ice candidate', e);
-        }
+      if (!pc || !candidate) return;
+      if (!pc.remoteDescription) {
+        if (!this.pendingCandidates.has(socketId)) this.pendingCandidates.set(socketId, []);
+        this.pendingCandidates.get(socketId).push(candidate);
+        return;
+      }
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (e) {
+        console.error('Error adding received ice candidate', e);
       }
     });
 
@@ -95,29 +112,35 @@ class WebRTCVoiceManager {
   }
 
   async joinRoom(roomId, isManualTap = false) {
+    // (Re)joining: drop existing connections and tell peers, so they build fresh ones
+    // that include our microphone track instead of reusing stale connections.
+    if (this.roomId) {
+      socket.emit('webrtc-leave', { roomId: this.roomId });
+    }
+    this.closeAllPeers();
     this.roomId = roomId;
-    
-    // Request microphone access
+
+    // Request microphone access (reuse the stream we already have)
     try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost') {
-           alert('Voice chat requires a secure HTTPS connection on mobile devices. (Browser security policy).');
+      if (!this.localStream) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          if (isManualTap && window.location.protocol !== 'https:' && window.location.hostname !== 'localhost') {
+            alert('Voice chat requires a secure HTTPS connection on mobile devices. (Browser security policy).');
+          }
+          throw new Error('WebRTC not supported or requires HTTPS');
         }
-        throw new Error('WebRTC not supported or requires HTTPS');
+        this.localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        this.localStream.getAudioTracks().forEach(track => { track.enabled = !this.isMuted; });
       }
-      this.localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      
+
       if (this.btnMicToggle) {
         this.btnMicToggle.style.display = 'inline-flex';
         this.updateMicUI();
       }
 
       console.log('🎤 Microphone access granted. Joining voice room...');
-      // Tell server we are ready for voice chat
-      socket.emit('webrtc-join', { roomId });
-
     } catch (err) {
-      console.error('🎤 Microphone access denied or not available:', err);
+      console.error('🎤 Microphone access denied or not available, joining voice as listener:', err);
       if (isManualTap) {
         alert(`Microphone access failed!\nReason: ${err.name} - ${err.message}\n\nPlease check your browser Site Settings and ensure the microphone is Allowed.`);
       }
@@ -129,19 +152,38 @@ class WebRTCVoiceManager {
         this.btnMicToggle.title = 'Tap to Connect Voice';
       }
     }
+
+    // Join even without a microphone so this user can still hear the others
+    if (this.roomId === roomId) {
+      socket.emit('webrtc-join', { roomId });
+    }
+  }
+
+  async flushPendingCandidates(socketId, pc) {
+    const queued = this.pendingCandidates.get(socketId) || [];
+    this.pendingCandidates.delete(socketId);
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (e) {
+        console.error('Error adding queued ice candidate', e);
+      }
+    }
+  }
+
+  closeAllPeers() {
+    for (const socketId of Array.from(this.peers.keys())) {
+      this.removePeer(socketId);
+    }
+    this.pendingCandidates.clear();
   }
 
   leaveRoom() {
     if (this.roomId) {
       socket.emit('webrtc-leave', { roomId: this.roomId });
     }
-    
-    // Close all peer connections
-    for (const [socketId, pc] of this.peers.entries()) {
-      pc.close();
-      this.removeAudioElement(socketId);
-    }
-    this.peers.clear();
+
+    this.closeAllPeers();
     
     // Stop local mic stream
     if (this.localStream) {
@@ -195,11 +237,14 @@ class WebRTCVoiceManager {
     const pc = new RTCPeerConnection(this.iceServers);
     this.peers.set(targetSocketId, pc);
 
-    // Add local stream tracks to the connection
+    // Add local stream tracks to the connection. Without a microphone we still need an
+    // audio m-line in the offer, otherwise the other side can never send us their audio.
     if (this.localStream) {
       this.localStream.getTracks().forEach(track => {
         pc.addTrack(track, this.localStream);
       });
+    } else if (isInitiator) {
+      pc.addTransceiver('audio', { direction: 'recvonly' });
     }
 
     // Send ICE candidates to the other peer
@@ -222,7 +267,8 @@ class WebRTCVoiceManager {
         console.error('WebRTC Connection Failed. Symmetric NAT / Strict Firewall detected.');
         alert('Voice chat connection failed. Your mobile carrier or Wi-Fi firewall may be blocking direct P2P connections (Symmetric NAT).');
         this.removePeer(targetSocketId);
-      } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'closed') {
+      } else if (pc.connectionState === 'closed') {
+        // 'disconnected' is often transient (network blip) and recovers on its own
         this.removePeer(targetSocketId);
       }
     };
@@ -263,9 +309,10 @@ class WebRTCVoiceManager {
 
   removePeer(socketId) {
     const pc = this.peers.get(socketId);
+    this.pendingCandidates.delete(socketId);
     if (pc) {
-      pc.close();
       this.peers.delete(socketId);
+      pc.close();
     }
     this.removeAudioElement(socketId);
   }

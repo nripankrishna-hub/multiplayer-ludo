@@ -75,20 +75,53 @@ socket.on('network-info', ({ lanUrl }) => {
   fetchRoomsList();
 });
 
-// Fetch rooms list as soon as the socket connects (server no longer pushes network-info on connect)
+// Fetch rooms list as soon as the socket connects (server no longer pushes network-info on connect).
+// After a dropped connection socket.io reconnects with a NEW socket id, which the server does not
+// know about, so re-join the room we were in to reclaim our seat.
 socket.on('connect', () => {
-  fetchRoomsList();
+  if (currentRoomId && myRole) {
+    rejoinAfterReconnect();
+  } else {
+    fetchRoomsList();
+  }
 });
 
 socket.on('disconnect', () => {
   console.log('❌ Disconnected from server');
 });
 
-socket.on('room-deleted', (message) => {
-  alert(message || 'The host has deleted this room.');
+function rejoinAfterReconnect() {
+  const roomId = currentRoomId;
+  const asSpectator = myRole === 'spectator';
+  socket.emit('join-room', { roomId, name: myName, color: myColor, asSpectator, playerId: myPlayerId }, (res) => {
+    if (res && res.success) {
+      myRole = res.isSpectator ? 'spectator' : 'player';
+      myColor = res.isSpectator ? null : res.color;
+      isHost = !!res.isHost;
+      if (typeof VoiceManager !== 'undefined') {
+        VoiceManager.joinRoom(roomId);
+      }
+    } else {
+      alert((res && res.message) || 'Lost connection to the room.');
+      leaveRoomLocally();
+    }
+  });
+}
+
+function leaveRoomLocally() {
+  myRole = null;
+  myColor = null;
   currentRoomId = null;
+  currentGameState = null;
   isHost = false;
   returnToLobby();
+}
+
+// Room Deleted Event (broadcast to all players & spectators when the host deletes the room)
+socket.on('room-deleted', (payload) => {
+  const message = typeof payload === 'string' ? payload : payload && payload.message;
+  alert(message || 'The room has been closed by the host.');
+  leaveRoomLocally();
 });
 
 // ----------------------------------------------------
@@ -368,7 +401,7 @@ function setupEventListeners() {
       return;
     }
 
-    socket.emit('join-room', { roomId, name, asSpectator: true }, (res) => {
+    socket.emit('join-room', { roomId, name, asSpectator: true, playerId: myPlayerId }, (res) => {
       if (res.success) {
         myName = name;
         myRole = 'spectator';
@@ -770,25 +803,6 @@ socket.on('targeted-emote-received', ({ senderName, senderColor, receiverColor, 
   );
   chatMessages.appendChild(msgEl);
   chatMessages.scrollTop = chatMessages.scrollHeight;
-});
-
-// Room Deleted Event (Broadcasted to all players & spectators when Host deletes room)
-socket.on('room-deleted', ({ message }) => {
-  alert(message || 'The room has been closed by the host.');
-
-  if (typeof VoiceManager !== 'undefined') {
-    VoiceManager.leaveRoom();
-  }
-
-  myRole = null;
-  myColor = null;
-  currentRoomId = null;
-  isHost = false;
-
-  gameView.classList.remove('active');
-  lobbyView.classList.add('active');
-
-  refreshActiveRooms();
 });
 
 // Update UI from Server Game State

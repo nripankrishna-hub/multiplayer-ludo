@@ -24,8 +24,12 @@ try {
         connectSrc:  ["'self'", "ws:", "wss:"],
         imgSrc:      ["'self'", "data:"],
         frameSrc:    ["'none'"],
+        // The game is served over plain HTTP on the LAN; upgrading would make other
+        // devices request scripts/styles over HTTPS and fail to load the page.
+        upgradeInsecureRequests: null,
       },
     },
+    strictTransportSecurity: false,
     crossOriginEmbedderPolicy: false, // Required: WebRTC voice chat will break otherwise
   }));
   console.log('🛡️  Helmet security headers enabled');
@@ -103,7 +107,42 @@ const VALID_COLORS = new Set(['red', 'green', 'yellow', 'blue']);
 const MAX_NAME_LEN    = 24;   // player display names
 const MAX_MSG_LEN     = 300;  // chat messages
 const MAX_EMOTE_LEN   = 10;   // emoji string (a single emoji can be up to 8 bytes)
-const MAX_ROOM_ID_LEN = 6;    // room codes are 4 chars; allow a tiny margin
+const MAX_ROOM_ID_LEN = 6;    // room codes are exactly 6 chars
+const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000; // delete rooms nobody is connected to after 30 min
+
+function normalizeRoomId(roomId) {
+  return typeof roomId === 'string' ? roomId.toUpperCase().trim().slice(0, MAX_ROOM_ID_LEN) : '';
+}
+
+function asObject(payload) {
+  return payload && typeof payload === 'object' ? payload : {};
+}
+
+function deleteRoom(roomId, message) {
+  const game = rooms.get(roomId);
+  if (!game) return;
+  if (game.cleanupTimer) clearTimeout(game.cleanupTimer);
+  game.destroy();
+  io.to(roomId).emit('room-deleted', { message });
+  io.socketsLeave(roomId);
+  for (const [sid, entry] of socketMap) {
+    if (entry.roomId === roomId) socketMap.delete(sid);
+  }
+  rooms.delete(roomId);
+}
+
+function scheduleEmptyRoomCleanup(roomId) {
+  const game = rooms.get(roomId);
+  if (!game || game.hasActiveUsers()) return;
+  if (game.cleanupTimer) clearTimeout(game.cleanupTimer);
+  game.cleanupTimer = setTimeout(() => {
+    const current = rooms.get(roomId);
+    if (current === game && !game.hasActiveUsers()) {
+      console.log(`🧹 Room ${roomId} removed after being empty for ${EMPTY_ROOM_TTL_MS / 60000} minutes`);
+      deleteRoom(roomId, 'This room was closed because it was empty.');
+    }
+  }, EMPTY_ROOM_TTL_MS);
+}
 
 // Helper to generate a 6-character Room ID using a CSPRNG
 // SECURITY: crypto.randomInt() is cryptographically secure (unlike Math.random()).
@@ -139,56 +178,94 @@ function getClientIp(socket) {
 
 // Socket IO Event Routing
 io.on('connection', (socket) => {
-  // NOTE: We intentionally do NOT log the socket.id here to reduce noise in production.
-  // The client IP is logged when a room is created or joined instead.
-  // SECURITY: We no longer broadcast the LAN IP to every connecting client.
-  // The LAN URL is only returned to the room creator in the create-room callback.
+  // Every handler is wrapped so a malformed payload (e.g. `socket.emit('roll-dice')` with no
+  // object) can never throw out of the listener and crash the whole server process.
+  const handle = (event, fn) => {
+    socket.on(event, (...args) => {
+      const cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
+      const reply = (data) => { if (cb) cb(data); };
+      try {
+        fn(args[0], reply);
+      } catch (err) {
+        console.error(`Error handling "${event}":`, err);
+        reply({ success: false, message: 'Server error' });
+      }
+    });
+  };
 
+  // Room the socket is currently mapped to (players/spectators can only act inside it)
+  const getMyRoom = () => {
+    const user = socketMap.get(socket.id);
+    if (!user) return {};
+    const game = rooms.get(user.roomId);
+    return game ? { user, game, roomId: user.roomId } : {};
+  };
+
+  // When switching rooms, release the seat/spectator spot in the previous one so this socket
+  // stops receiving that room's broadcasts.
+  const leaveCurrentRoom = (nextRoomId) => {
+    const user = socketMap.get(socket.id);
+    if (!user || user.roomId === nextRoomId) return;
+    const oldGame = rooms.get(user.roomId);
+    socket.to(user.roomId).emit('webrtc-leave', { socketId: socket.id });
+    socket.leave(user.roomId);
+    socketMap.delete(socket.id);
+    if (oldGame) {
+      oldGame.removePlayer(socket.id);
+      oldGame.removeSpectator(socket.id);
+      broadcastGameState(user.roomId);
+      scheduleEmptyRoomCleanup(user.roomId);
+    }
+  };
+
+  const getSenderInfo = (game, user) => {
+    if (user.role === 'player' && game.players[user.color]) {
+      return { name: game.players[user.color].name, color: user.color };
+    }
+    if (game.spectators.has(socket.id)) {
+      return { name: game.spectators.get(socket.id).name, color: 'spectator' };
+    }
+    return { name: 'Guest', color: 'spectator' };
+  };
 
   // Get active rooms list (ONLY returns rooms where the requesting user is a part of as host/player/spectator)
-  socket.on('get-rooms', (payload, callback) => {
-    let playerId = null;
-    let name = null;
-    if (typeof payload === 'function') {
-      callback = payload;
-    } else if (payload) {
-      playerId = payload.playerId;
-      name = payload.name;
-    }
+  handle('get-rooms', (payload, reply) => {
+    const { playerId, name } = asObject(payload);
+    const safePlayerId = typeof playerId === 'string' ? playerId.slice(0, 64) : null;
+    const safeName = typeof name === 'string' ? name.slice(0, MAX_NAME_LEN) : null;
 
     const list = Array.from(rooms.values())
-      .filter(r => r.isUserInRoom(playerId, name, socket.id))
+      .filter(r => r.isUserInRoom(safePlayerId, safeName, socket.id))
       .map(r => {
-        const existingPlayer = r.findPlayerToReconnect(playerId, name);
+        const existingPlayer = r.findPlayerToReconnect(safePlayerId, safeName);
         const isSpectator = r.spectators.has(socket.id);
         return {
           id: r.roomId,
           roomId: r.roomId,
           status: r.status,
-          playerCount: r.activeColors.filter(c => r.players[c] !== null).length,
+          playerCount: COLORS.filter(c => r.players[c] !== null).length,
           spectatorsCount: r.spectators.size,
           hasReconnectSlot: !!existingPlayer || isSpectator,
-          isSpectator: isSpectator,
-          isHost: (r.hostPlayerId === playerId) || (r.hostSocketId === socket.id),
+          isSpectator,
+          isHost: (!!safePlayerId && r.hostPlayerId === safePlayerId) || r.hostSocketId === socket.id,
           reconnectName: existingPlayer ? existingPlayer.name : null,
           reconnectColor: existingPlayer ? existingPlayer.color : null
         };
       });
-    if (typeof callback === 'function') callback(list);
+    reply(list);
   });
 
   // Get available colors for joining a room
-  socket.on('get-room-colors', (roomId, callback) => {
-    roomId = (roomId || '').toUpperCase().trim();
+  handle('get-room-colors', (roomIdArg, reply) => {
+    const roomId = normalizeRoomId(roomIdArg);
     const game = rooms.get(roomId);
     if (!game) {
-      if (typeof callback === 'function') callback({ success: false, message: 'Room not found', availableColors: [] });
+      reply({ success: false, message: 'Room not found', availableColors: [] });
       return;
     }
 
     const availableColors = [];
     const takenColors = [];
-
     for (const c of COLORS) {
       if (!game.players[c] || game.players[c].isBot) {
         availableColors.push(c);
@@ -197,19 +274,12 @@ io.on('connection', (socket) => {
       }
     }
 
-    if (typeof callback === 'function') {
-      callback({
-        success: true,
-        roomId,
-        status: game.status,
-        availableColors,
-        takenColors
-      });
-    }
+    reply({ success: true, roomId, status: game.status, availableColors, takenColors });
   });
 
   // Create Room
-  socket.on('create-room', ({ name, color, turnTimerDuration, botCount, playerId }, callback) => {
+  handle('create-room', (payload, reply) => {
+    const { name, color, turnTimerDuration, botCount, playerId } = asObject(payload);
     // --- SECURITY: Validate & sanitize inputs ---
     const safeName = (typeof name === 'string' ? name.trim() : 'Player').slice(0, MAX_NAME_LEN) || 'Player';
     const safeColor = VALID_COLORS.has(color) ? color : 'red';
@@ -230,7 +300,7 @@ io.on('connection', (socket) => {
       broadcastGameState(roomId);
     };
 
-    game.onAutoMove = ({ color, tokenId, result }) => {
+    game.onAutoMove = ({ result }) => {
       io.to(roomId).emit('token-moved', result);
       broadcastGameState(roomId);
     };
@@ -239,111 +309,122 @@ io.on('connection', (socket) => {
       broadcastGameState(roomId);
     };
 
-    rooms.set(roomId, game);
-
-    // Join socket room
-    socket.join(roomId);
-
     // Add player with unique playerId tracking
     const clientIp = getClientIp(socket);
     const result = game.addPlayer(socket.id, safeName, safeColor, clientIp, safePlayerId);
     if (!result.success) {
-      rooms.delete(roomId);
-      if (typeof callback === 'function') callback(result);
+      reply(result);
       return;
     }
+
+    leaveCurrentRoom(roomId);
+    rooms.set(roomId, game);
+    socket.join(roomId);
 
     // Sync initial bots specified by host
     game.syncBotSlots();
 
-    socketMap.set(socket.id, { roomId, role: 'player', color: safeColor });
+    socketMap.set(socket.id, { roomId, role: 'player', color: result.color });
 
-    console.log(`🎮 Room ${roomId} created by ${safeName} (${safeColor}) IP: ${clientIp}`);
+    console.log(`🎮 Room ${roomId} created by ${safeName} (${result.color}) IP: ${clientIp}`);
 
-    if (typeof callback === 'function') {
-      // SECURITY: lanUrl is returned ONLY to the host (creator), not broadcast to all clients
-      callback({ success: true, roomId, color: safeColor, lanUrl: `http://${LAN_IP}:${currentPort}` });
-    }
+    // SECURITY: lanUrl is returned ONLY to the host (creator), not broadcast to all clients
+    reply({ success: true, roomId, color: result.color, lanUrl: `http://${LAN_IP}:${currentPort}` });
 
     broadcastGameState(roomId);
   });
 
-  // Delete Room (Only allowed for the Host)
-  socket.on('delete-room', ({ roomId, playerId }, callback) => {
-    roomId = (typeof roomId === 'string' ? roomId.toUpperCase().trim() : '').slice(0, MAX_ROOM_ID_LEN);
+  // Delete / Close Room (Host only)
+  handle('delete-room', (payload, reply) => {
+    const { roomId: roomIdArg, playerId } = asObject(payload);
+    const roomId = normalizeRoomId(roomIdArg);
     const game = rooms.get(roomId);
-    
+
     if (!game) {
-      if (typeof callback === 'function') callback({ success: false, message: 'Room not found' });
+      reply({ success: false, message: 'Room not found' });
       return;
     }
 
-    if (game.hostPlayerId !== playerId && game.hostSocketId !== socket.id) {
-      if (typeof callback === 'function') callback({ success: false, message: 'Only the host can delete this room.' });
+    const isHostSocket = game.hostSocketId === socket.id;
+    const isHostPlayer = typeof playerId === 'string' && !!game.hostPlayerId && game.hostPlayerId === playerId;
+    if (!isHostSocket && !isHostPlayer) {
+      reply({ success: false, message: 'Only the host can delete this room.' });
       return;
     }
 
-    // Force disconnect everyone in the room
-    io.to(roomId).emit('room-deleted', 'The host has deleted this room.');
-    io.socketsLeave(roomId);
-    rooms.delete(roomId);
-    
+    deleteRoom(roomId, 'The host has closed this room.');
     console.log(`🗑️ Room ${roomId} deleted by host`);
-    if (typeof callback === 'function') callback({ success: true });
+    reply({ success: true });
   });
 
   // Join Room (Player or Spectator with unique playerId & Username Reconnection Support)
-  socket.on('join-room', ({ roomId, name, color, asSpectator, playerId }, callback) => {
+  handle('join-room', (payload, reply) => {
+    const { roomId: roomIdArg, name, color, asSpectator, playerId } = asObject(payload);
     // --- SECURITY: Validate & sanitize inputs ---
-    roomId = (typeof roomId === 'string' ? roomId.toUpperCase().trim() : '').slice(0, MAX_ROOM_ID_LEN);
+    const roomId = normalizeRoomId(roomIdArg);
     const safeName = (typeof name === 'string' ? name.trim() : 'Player').slice(0, MAX_NAME_LEN) || 'Player';
     const safeColor = VALID_COLORS.has(color) ? color : null;
     const safePlayerId = (typeof playerId === 'string' ? playerId.slice(0, 64) : null);
     const game = rooms.get(roomId);
 
     if (!game) {
-      if (typeof callback === 'function') callback({ success: false, message: 'Room not found' });
+      reply({ success: false, message: 'Room not found' });
       return;
     }
 
-    socket.join(roomId);
     const clientIp = getClientIp(socket);
 
-    // Check if player is reconnecting by unique playerId or exact name
+    // Check if player is reconnecting by unique playerId or by name of a disconnected seat
     const existingPlayer = game.findPlayerToReconnect(safePlayerId, safeName);
     if (existingPlayer) {
-      const result = game.addPlayer(socket.id, safeName || existingPlayer.name, existingPlayer.color, clientIp, safePlayerId);
+      const previousSocketId = existingPlayer.socketId;
+      const result = game.addPlayer(socket.id, safeName, existingPlayer.color, clientIp, safePlayerId);
+      if (!result.success) {
+        reply(result);
+        return;
+      }
+
+      // The same seat opened from a new tab/device: detach the old socket from it
+      if (previousSocketId && previousSocketId !== socket.id && socketMap.has(previousSocketId)) {
+        socketMap.delete(previousSocketId);
+        const oldSocket = io.sockets.sockets.get(previousSocketId);
+        if (oldSocket) oldSocket.leave(roomId);
+      }
+
+      leaveCurrentRoom(roomId);
+      socket.join(roomId);
+      game.removeSpectator(socket.id);
       socketMap.set(socket.id, { roomId, role: 'player', color: result.color });
 
       console.log(`🔄 Player reconnected to Room ${roomId} as ${result.color}`);
 
-      if (typeof callback === 'function') {
-        callback({
-          success: true,
-          roomId,
-          color: result.color,
-          isSpectator: false,
-          rejoined: true,
-          isHost: !!result.isHost,
-          message: `Reconnected as ${existingPlayer.name}`
-        });
-      }
+      reply({
+        success: true,
+        roomId,
+        color: result.color,
+        isSpectator: false,
+        rejoined: true,
+        isHost: !!result.isHost,
+        message: `Reconnected as ${existingPlayer.name}`
+      });
       broadcastGameState(roomId);
       return;
     }
 
     if (asSpectator) {
+      leaveCurrentRoom(roomId);
+      socket.join(roomId);
       game.addSpectator(socket.id, safeName);
       socketMap.set(socket.id, { roomId, role: 'spectator' });
       console.log(`👁️ Spectator joined Room ${roomId}`);
 
-      if (typeof callback === 'function') callback({ success: true, roomId, isSpectator: true, isHost: false });
+      reply({ success: true, roomId, isSpectator: true, isHost: false });
       broadcastGameState(roomId);
       return;
     }
 
     if (game.status !== 'WAITING') {
-      if (typeof callback === 'function') callback({ success: false, message: 'Game is already in progress! You can join as a Spectator.' });
+      reply({ success: false, message: 'Game is already in progress! You can join as a Spectator.' });
       return;
     }
 
@@ -354,271 +435,184 @@ io.on('connection', (socket) => {
     }
 
     if (!targetColor) {
-      if (typeof callback === 'function') callback({ success: false, message: 'Room is full! All 4 player slots are taken. You can join as a Spectator.' });
+      reply({ success: false, message: 'Room is full! All 4 player slots are taken. You can join as a Spectator.' });
       return;
     }
 
     const result = game.addPlayer(socket.id, safeName, targetColor, clientIp, safePlayerId);
     if (!result.success) {
-      if (typeof callback === 'function') callback(result);
+      reply(result);
       return;
     }
 
-    socketMap.set(socket.id, { roomId, role: 'player', color: targetColor });
-    console.log(`👤 Player joined Room ${roomId} as ${targetColor}`);
+    leaveCurrentRoom(roomId);
+    socket.join(roomId);
+    // addPlayer may have moved us to another free color if the requested one was taken
+    socketMap.set(socket.id, { roomId, role: 'player', color: result.color });
+    console.log(`👤 Player joined Room ${roomId} as ${result.color}`);
 
-    if (typeof callback === 'function') {
-      callback({
-        success: true,
-        roomId,
-        color: targetColor,
-        isSpectator: false,
-        isHost: !!result.isHost
-      });
-    }
+    reply({
+      success: true,
+      roomId,
+      color: result.color,
+      isSpectator: false,
+      isHost: !!result.isHost
+    });
 
     broadcastGameState(roomId);
   });
 
-  // Add Bot (Host only)
-  socket.on('add-bot', ({ roomId, color }, callback) => {
-    // --- SECURITY: Validate roomId type and length ---
-    if (typeof roomId !== 'string') return;
-    const safeRoomId = roomId.toUpperCase().trim().slice(0, MAX_ROOM_ID_LEN);
+  // Add Bot (Host only, before the game starts)
+  handle('add-bot', (payload, reply) => {
+    const { roomId: roomIdArg, color } = asObject(payload);
+    const roomId = normalizeRoomId(roomIdArg);
     const safeColor = VALID_COLORS.has(color) ? color : null;
 
-    const game = rooms.get(safeRoomId);
-    if (!game) return;
+    const game = rooms.get(roomId);
+    if (!game) return reply({ success: false, message: 'Room not found' });
+    if (game.hostSocketId !== socket.id) return reply({ success: false, message: 'Only the host can add bots.' });
+    if (game.status !== 'WAITING') return reply({ success: false, message: 'Bots can only be added before the game starts.' });
 
     const added = safeColor ? game.addBot(safeColor) : false;
     if (added) {
-      broadcastGameState(safeRoomId);
-      if (typeof callback === 'function') callback({ success: true });
+      broadcastGameState(roomId);
+      reply({ success: true });
     } else {
-      if (typeof callback === 'function') callback({ success: false, message: 'Could not add bot' });
+      reply({ success: false, message: 'Could not add bot' });
     }
   });
 
-  // Set Bot Count (Host only)
-  socket.on('set-bot-count', ({ roomId, botCount }, callback) => {
-    // --- SECURITY: Validate roomId type and length ---
-    if (typeof roomId !== 'string') return;
-    const safeRoomId = roomId.toUpperCase().trim().slice(0, MAX_ROOM_ID_LEN);
+  // Set Bot Count (Host only, before the game starts)
+  handle('set-bot-count', (payload, reply) => {
+    const { roomId: roomIdArg, botCount } = asObject(payload);
+    const roomId = normalizeRoomId(roomIdArg);
     const safeBotCount = Math.max(0, Math.min(3, parseInt(botCount, 10) || 0));
 
-    const game = rooms.get(safeRoomId);
-    if (!game) return;
-    if (game.hostSocketId !== socket.id) return;
+    const game = rooms.get(roomId);
+    if (!game) return reply({ success: false, message: 'Room not found' });
+    if (game.hostSocketId !== socket.id) return reply({ success: false, message: 'Only the host can change bots.' });
+    if (game.status !== 'WAITING') return reply({ success: false, message: 'Bots can only be changed before the game starts.' });
 
     game.setBotCount(safeBotCount);
-    broadcastGameState(safeRoomId);
-    if (typeof callback === 'function') callback({ success: true });
+    broadcastGameState(roomId);
+    reply({ success: true });
   });
 
   // Start Game (Host only)
-  socket.on('start-game', ({ roomId }, callback) => {
-    // --- SECURITY: Validate roomId type and length ---
-    if (typeof roomId !== 'string') return;
-    const safeRoomId = roomId.toUpperCase().trim().slice(0, MAX_ROOM_ID_LEN);
+  handle('start-game', (payload, reply) => {
+    const roomId = normalizeRoomId(asObject(payload).roomId);
 
-    const game = rooms.get(safeRoomId);
-    if (!game) return;
+    const game = rooms.get(roomId);
+    if (!game) return reply({ success: false, message: 'Room not found' });
+    if (game.hostSocketId !== socket.id) return reply({ success: false, message: 'Only the host can start the game.' });
 
     const result = game.startGame();
     if (!result.success) {
-      if (typeof callback === 'function') callback(result);
+      reply(result);
       return;
     }
 
-    console.log(`🚀 Game started in Room ${safeRoomId}`);
+    console.log(`🚀 Game started in Room ${roomId}`);
 
-    if (typeof callback === 'function') callback({ success: true });
-    broadcastGameState(safeRoomId);
+    reply({ success: true });
+    broadcastGameState(roomId);
   });
 
-  // Delete / Close Room (Host only)
-  socket.on('delete-room', ({ roomId }, callback) => {
-    roomId = (roomId || '').toUpperCase().trim();
-    const game = rooms.get(roomId);
-    if (!game) {
-      if (typeof callback === 'function') callback({ success: false, message: 'Room not found' });
-      return;
-    }
-
-    if (game.hostSocketId !== socket.id) {
-      if (typeof callback === 'function') callback({ success: false, message: 'Only the host can delete this room.' });
-      return;
-    }
-
-    console.log(`🗑️ Room ${roomId} deleted by host`);
-
-    // Notify all sockets in room
-    io.to(roomId).emit('room-deleted', { message: 'The host has closed this room.' });
-
-    // Sockets leave room
-    io.in(roomId).socketsLeave(roomId);
-
-    // Remove room from rooms map
-    rooms.delete(roomId);
-
-    if (typeof callback === 'function') callback({ success: true });
-  });
-
-  // Roll Dice
-  socket.on('roll-dice', ({ roomId }) => {
-    // --- SECURITY: Validate roomId type and length ---
-    if (typeof roomId !== 'string') return;
-    const safeRoomId = roomId.toUpperCase().trim().slice(0, MAX_ROOM_ID_LEN);
-
-    const game = rooms.get(safeRoomId);
-    if (!game) return;
-
-    const user = socketMap.get(socket.id);
-    if (!user || user.role !== 'player') return;
+  // Roll Dice (acts only in the room this socket is seated in)
+  handle('roll-dice', () => {
+    const { user, game, roomId } = getMyRoom();
+    if (!game || user.role !== 'player') return;
 
     const result = game.rollDice(user.color);
-    io.to(safeRoomId).emit('dice-rolled', { color: user.color, result });
-    broadcastGameState(safeRoomId);
+    io.to(roomId).emit('dice-rolled', { color: user.color, result });
+    broadcastGameState(roomId);
   });
 
   // Move Token
-  socket.on('move-token', ({ roomId, tokenId }) => {
-    // --- SECURITY: Validate roomId type and length ---
-    if (typeof roomId !== 'string') return;
-    const safeRoomId = roomId.toUpperCase().trim().slice(0, MAX_ROOM_ID_LEN);
-    // tokenId must be a non-negative integer
-    const safeTokenId = Number.isInteger(tokenId) && tokenId >= 0 && tokenId <= 3 ? tokenId : null;
-    if (safeTokenId === null) return;
+  handle('move-token', (payload) => {
+    const tokenId = Number(asObject(payload).tokenId);
+    if (!Number.isInteger(tokenId) || tokenId < 0 || tokenId > 3) return;
 
-    const game = rooms.get(safeRoomId);
-    if (!game) return;
+    const { user, game, roomId } = getMyRoom();
+    if (!game || user.role !== 'player') return;
 
-    const user = socketMap.get(socket.id);
-    if (!user || user.role !== 'player') return;
-
-    const result = game.moveToken(user.color, safeTokenId);
-    io.to(safeRoomId).emit('token-moved', result);
-    broadcastGameState(safeRoomId);
+    const result = game.moveToken(user.color, tokenId);
+    io.to(roomId).emit('token-moved', result);
+    broadcastGameState(roomId);
   });
 
   // Force Finish Game (Host only)
-  socket.on('force-finish', ({ roomId }) => {
-    // --- SECURITY: Validate roomId type and length ---
-    if (typeof roomId !== 'string') return;
-    const safeRoomId = roomId.toUpperCase().trim().slice(0, MAX_ROOM_ID_LEN);
-
-    const game = rooms.get(safeRoomId);
-    if (!game) return;
-
-    // Only host can force finish
-    if (game.hostSocketId !== socket.id) return;
+  handle('force-finish', (payload) => {
+    const roomId = normalizeRoomId(asObject(payload).roomId);
+    const game = rooms.get(roomId);
+    if (!game || game.hostSocketId !== socket.id) return;
 
     game.forceFinish();
-    broadcastGameState(safeRoomId);
+    broadcastGameState(roomId);
   });
 
   // Chat message
-  socket.on('send-chat', ({ roomId, message }) => {
-    // --- SECURITY: Validate input types and length before processing ---
-    if (typeof roomId !== 'string' || typeof message !== 'string') return;
-    const safeRoomId = roomId.toUpperCase().trim().slice(0, MAX_ROOM_ID_LEN);
+  handle('send-chat', (payload) => {
+    const { message } = asObject(payload);
+    if (typeof message !== 'string') return;
     // Trim the message and cap its length to prevent payload amplification
     const safeMessage = message.trim().slice(0, MAX_MSG_LEN);
     if (!safeMessage) return;
 
-    const game = rooms.get(safeRoomId);
+    const { user, game, roomId } = getMyRoom();
     if (!game) return;
 
-    const user = socketMap.get(socket.id);
-    let senderName = 'Guest';
-    let color = 'white';
-
-    if (user && user.role === 'player') {
-      const p = game.players[user.color];
-      senderName = p ? p.name : user.color;
-      color = user.color;
-    } else if (game.spectators.has(socket.id)) {
-      senderName = game.spectators.get(socket.id).name + ' (Spectator)';
-      color = 'cyan';
-    }
-
-    io.to(safeRoomId).emit('chat-received', {
-      sender: senderName,
-      color,
+    const sender = getSenderInfo(game, user);
+    io.to(roomId).emit('chat-received', {
+      sender: sender.color === 'spectator' ? `${sender.name} (Spectator)` : sender.name,
+      color: sender.color,
       message: safeMessage,
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     });
   });
 
   // Trigger bot turn (from host)
-  socket.on('trigger-bot-turn', ({ roomId }) => {
-    // --- SECURITY: Validate roomId type and length ---
-    if (typeof roomId !== 'string') return;
-    const safeRoomId = roomId.toUpperCase().trim().slice(0, MAX_ROOM_ID_LEN);
-
-    const game = rooms.get(safeRoomId);
-    if (!game) return;
-
-    // Security check: only host can trigger bot turn
-    if (game.hostSocketId !== socket.id) return;
+  handle('trigger-bot-turn', (payload) => {
+    const roomId = normalizeRoomId(asObject(payload).roomId);
+    const game = rooms.get(roomId);
+    if (!game || game.hostSocketId !== socket.id) return;
 
     game.checkAndTriggerBotTurn();
   });
 
   // Emote reaction
-  socket.on('send-emote', ({ roomId, emote }) => {
-    // --- SECURITY: Validate input types and length ---
-    if (typeof roomId !== 'string' || typeof emote !== 'string') return;
-    const safeRoomId = roomId.toUpperCase().trim().slice(0, MAX_ROOM_ID_LEN);
-    const safeEmote  = emote.trim().slice(0, MAX_EMOTE_LEN);
+  handle('send-emote', (payload) => {
+    const { emote } = asObject(payload);
+    if (typeof emote !== 'string') return;
+    const safeEmote = emote.trim().slice(0, MAX_EMOTE_LEN);
     if (!safeEmote) return;
 
-    const game = rooms.get(safeRoomId);
-    const user = socketMap.get(socket.id);
-    if (!user || !game) return;
+    const { user, game, roomId } = getMyRoom();
+    if (!game) return;
 
-    let senderName = 'Guest';
-    let color = user.color || 'spectator';
-
-    if (user.role === 'player' && game.players[user.color]) {
-      senderName = game.players[user.color].name;
-    } else if (game.spectators.has(socket.id)) {
-      senderName = game.spectators.get(socket.id).name;
-    }
-
-    io.to(safeRoomId).emit('emote-received', {
-      senderName,
-      color,
+    const sender = getSenderInfo(game, user);
+    io.to(roomId).emit('emote-received', {
+      senderName: sender.name,
+      color: sender.color,
       emote: safeEmote
     });
   });
 
   // Targeted Emote
-  socket.on('send-targeted-emote', ({ roomId, receiverColor, emote }) => {
-    // --- SECURITY: Validate input types, length, and whitelist the color value ---
-    if (typeof roomId !== 'string' || typeof emote !== 'string') return;
-    const safeRoomId = roomId.toUpperCase().trim().slice(0, MAX_ROOM_ID_LEN);
-    const safeEmote  = emote.trim().slice(0, MAX_EMOTE_LEN);
+  handle('send-targeted-emote', (payload) => {
+    const { receiverColor, emote } = asObject(payload);
+    if (typeof emote !== 'string') return;
+    const safeEmote = emote.trim().slice(0, MAX_EMOTE_LEN);
     // SECURITY: receiverColor must be one of the four known game colors
-    if (!VALID_COLORS.has(receiverColor)) return;
-    if (!safeEmote) return;
+    if (!VALID_COLORS.has(receiverColor) || !safeEmote) return;
 
-    const game = rooms.get(safeRoomId);
-    const user = socketMap.get(socket.id);
-    if (!user || !game) return;
+    const { user, game, roomId } = getMyRoom();
+    if (!game) return;
 
-    let senderName = 'Guest';
-    let senderColor = user.color || 'spectator';
-
-    if (user.role === 'player' && game.players[user.color]) {
-      senderName = game.players[user.color].name;
-    } else if (game.spectators.has(socket.id)) {
-      senderName = game.spectators.get(socket.id).name;
-    }
-
-    io.to(safeRoomId).emit('targeted-emote-received', {
-      senderName,
-      senderColor,
+    const sender = getSenderInfo(game, user);
+    io.to(roomId).emit('targeted-emote-received', {
+      senderName: sender.name,
+      senderColor: sender.color,
       receiverColor,
       emote: safeEmote
     });
@@ -626,59 +620,61 @@ io.on('connection', (socket) => {
 
   // ==========================================
   // WebRTC Signaling for Voice Chat
+  // Signals are only relayed between sockets that are members of the same game room.
   // ==========================================
 
-  socket.on('webrtc-join', ({ roomId }) => {
-    // Notify all OTHER clients in the room that a new peer wants to connect
+  const isInMyRoom = (targetSocketId) => {
+    const me = socketMap.get(socket.id);
+    const target = typeof targetSocketId === 'string' ? socketMap.get(targetSocketId) : null;
+    return !!me && !!target && target.roomId === me.roomId && targetSocketId !== socket.id;
+  };
+
+  handle('webrtc-join', () => {
+    const { roomId } = getMyRoom();
+    if (!roomId) return;
     socket.to(roomId).emit('webrtc-join', { socketId: socket.id });
   });
 
-  socket.on('webrtc-offer', ({ targetSocketId, offer }) => {
-    // Relay offer to the specific target socket
-    socket.to(targetSocketId).emit('webrtc-offer', {
-      socketId: socket.id,
-      offer
-    });
+  handle('webrtc-offer', (payload) => {
+    const { targetSocketId, offer } = asObject(payload);
+    if (!isInMyRoom(targetSocketId)) return;
+    io.to(targetSocketId).emit('webrtc-offer', { socketId: socket.id, offer });
   });
 
-  socket.on('webrtc-answer', ({ targetSocketId, answer }) => {
-    // Relay answer back to the offering socket
-    socket.to(targetSocketId).emit('webrtc-answer', {
-      socketId: socket.id,
-      answer
-    });
+  handle('webrtc-answer', (payload) => {
+    const { targetSocketId, answer } = asObject(payload);
+    if (!isInMyRoom(targetSocketId)) return;
+    io.to(targetSocketId).emit('webrtc-answer', { socketId: socket.id, answer });
   });
 
-  socket.on('webrtc-ice-candidate', ({ targetSocketId, candidate }) => {
-    // Relay ICE candidate to the target socket
-    socket.to(targetSocketId).emit('webrtc-ice-candidate', {
-      socketId: socket.id,
-      candidate
-    });
+  handle('webrtc-ice-candidate', (payload) => {
+    const { targetSocketId, candidate } = asObject(payload);
+    if (!isInMyRoom(targetSocketId)) return;
+    io.to(targetSocketId).emit('webrtc-ice-candidate', { socketId: socket.id, candidate });
   });
 
-  socket.on('webrtc-leave', ({ roomId }) => {
-    // Notify room that this peer is leaving voice chat
+  handle('webrtc-leave', () => {
+    const { roomId } = getMyRoom();
+    if (!roomId) return;
     socket.to(roomId).emit('webrtc-leave', { socketId: socket.id });
   });
 
   // Disconnect handler
   socket.on('disconnect', () => {
-    console.log(`❌ Client disconnected: ${socket.id}`);
     const user = socketMap.get(socket.id);
-    if (user) {
-      const { roomId } = user;
+    if (!user) return;
+    const { roomId } = user;
 
-      // Notify room for WebRTC cleanup
-      socket.to(roomId).emit('webrtc-leave', { socketId: socket.id });
+    // Notify room for WebRTC cleanup
+    socket.to(roomId).emit('webrtc-leave', { socketId: socket.id });
+    socketMap.delete(socket.id);
 
-      const game = rooms.get(roomId);
-      if (game) {
-        game.removePlayer(socket.id);
-        game.removeSpectator(socket.id);
-        broadcastGameState(roomId);
-      }
-      socketMap.delete(socket.id);
+    const game = rooms.get(roomId);
+    if (game) {
+      game.removePlayer(socket.id);
+      game.removeSpectator(socket.id);
+      broadcastGameState(roomId);
+      scheduleEmptyRoomCleanup(roomId);
     }
   });
 });
