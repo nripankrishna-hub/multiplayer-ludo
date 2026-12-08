@@ -340,6 +340,33 @@ body {
 }
 
 @media (max-width: 768px) {
+  .main-header {
+    position: relative;
+    padding: 8px 12px;
+    gap: 6px;
+  }
+  .logo-icon {
+    font-size: 20px;
+  }
+  .logo-text {
+    font-size: 15px;
+  }
+  .badge-tag {
+    font-size: 9px;
+    padding: 1px 6px;
+  }
+  .network-badge {
+    padding: 4px 10px;
+    font-size: 11px;
+  }
+  .header-controls {
+    gap: 6px;
+  }
+  .header-controls .btn-icon {
+    width: 32px;
+    height: 32px;
+    font-size: 14px;
+  }
   .music-track-name {
     display: none;
   }
