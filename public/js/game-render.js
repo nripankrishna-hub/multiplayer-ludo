@@ -731,12 +731,12 @@ class BoardRenderer {
         fill: 'forwards'
       });
 
-      // Play pop sound when it approaches the end
+      // Play distinguished emoticon sound along with the target enlargement (2125ms -> 2500ms)
       setTimeout(() => {
         if (typeof sounds !== 'undefined' && sounds.playEmote) {
-          sounds.playEmote();
+          sounds.playEmote(emote);
         }
-      }, 2000);
+      }, 2050);
 
       animation.onfinish = () => el.remove();
     } catch (e) {

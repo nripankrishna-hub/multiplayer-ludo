@@ -7,6 +7,9 @@ class SoundSynthesizer {
   constructor() {
     this.ctx = null;
     this.muted = false;
+    this.musicPlaying = false;
+    this.musicTimer = null;
+    this.musicStep = 0;
   }
 
   init() {
@@ -149,12 +152,208 @@ class SoundSynthesizer {
     });
   }
 
-  // Emote Pop
-  playEmote() {
+  // Helper: white-noise burst for blasts / impacts / lip-smacks
+  _playNoiseBurst(durationSec, filterFreqStart, filterFreqEnd, volume = 0.25) {
+    const bufferSize = Math.floor(this.ctx.sampleRate * durationSec);
+    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    const now = this.ctx.currentTime;
+    filter.frequency.setValueAtTime(filterFreqStart, now);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(40, filterFreqEnd), now + durationSec);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.005, now + durationSec);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+
+    noise.start(now);
+    noise.stop(now + durationSec);
+  }
+
+  // Emote Pop — Distinguished animated sounds per emoticon type
+  playEmote(emote = '') {
     if (this.muted) return;
     this.init();
 
     const now = this.ctx.currentTime;
+
+    // 1. Bomb / Blast / Fire
+    if (['💣', '💥', '🔥', '🧨'].includes(emote)) {
+      this._playNoiseBurst(0.45, 1400, 90, 0.35);
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(150, now);
+      osc.frequency.exponentialRampToValueAtTime(32, now + 0.42);
+      gain.gain.setValueAtTime(0.45, now);
+      gain.gain.exponentialRampToValueAtTime(0.005, now + 0.45);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.45);
+      return;
+    }
+
+    // 2. Kiss / Love / Hug
+    if (['💋', '❤️', '🌹', '🫂', '🥂'].includes(emote)) {
+      this._playNoiseBurst(0.06, 2600, 900, 0.12);
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(280, now);
+      osc.frequency.exponentialRampToValueAtTime(920, now + 0.08);
+      osc.frequency.exponentialRampToValueAtTime(360, now + 0.18);
+      gain.gain.setValueAtTime(0.28, now);
+      gain.gain.exponentialRampToValueAtTime(0.005, now + 0.22);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.22);
+      return;
+    }
+
+    // 3. Crying / Sad / Coffin
+    if (['😭', '😢', '😿', '💔', '⚰️'].includes(emote)) {
+      const sobs = [520, 440, 370, 290];
+      sobs.forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        const t = now + i * 0.13;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.82, t + 0.11);
+        gain.gain.setValueAtTime(0.22, t);
+        gain.gain.exponentialRampToValueAtTime(0.005, t + 0.12);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.12);
+      });
+      return;
+    }
+
+    // 4. Laugh / Party
+    if (['😂', '🤣', '🥳', '🎉', '🤩', '😎', '🍿'].includes(emote)) {
+      const giggles = [440, 554, 659, 880];
+      giggles.forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        const t = now + i * 0.075;
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.15, t + 0.055);
+        gain.gain.setValueAtTime(0.22, t);
+        gain.gain.exponentialRampToValueAtTime(0.005, t + 0.065);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.065);
+      });
+      return;
+    }
+
+    // 5. Gun / Knife / Lightning
+    if (['🔫', '🔪', '⚡'].includes(emote)) {
+      this._playNoiseBurst(0.14, 3200, 300, 0.28);
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(980, now);
+      osc.frequency.exponentialRampToValueAtTime(110, now + 0.14);
+      gain.gain.setValueAtTime(0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.005, now + 0.15);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.15);
+      return;
+    }
+
+    // 6. Rage / Taunts / Buzzer
+    if (['🤬', '👿', '🖕', '👊', '👎', '🤮', '❌', '🧂', '💀'].includes(emote)) {
+      [145, 152].forEach((freq) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(88, now + 0.28);
+        gain.gain.setValueAtTime(0.16, now);
+        gain.gain.exponentialRampToValueAtTime(0.005, now + 0.3);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.3);
+      });
+      return;
+    }
+
+    // 7. Xmas / Sleigh Bells & Holiday Chime
+    if (['🎅', '🤶', '🎄', '🎁', '⛄', '❄️', '🦌', '🔔', '🕯️', '🧦', '🍪', '🥛', '🌟', '🛷'].includes(emote)) {
+      const bells = [1318.5, 1975.5, 2637.0];
+      bells.forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        const t = now + i * 0.045;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.14, t);
+        gain.gain.exponentialRampToValueAtTime(0.002, t + 0.35);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.36);
+      });
+      return;
+    }
+
+    // 8. Pranks / Funny Boing
+    if (['🤡', '🤪', '💩', '👻', '🐔', '🍌', '🍆', '🗿', '💃', '🥸', '🐽', '🦄', '🙈', '🦖', '🎃', '🧻'].includes(emote)) {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(240, now);
+      osc.frequency.exponentialRampToValueAtTime(680, now + 0.12);
+      osc.frequency.exponentialRampToValueAtTime(340, now + 0.24);
+      gain.gain.setValueAtTime(0.24, now);
+      gain.gain.exponentialRampToValueAtTime(0.005, now + 0.26);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.26);
+      return;
+    }
+
+    // 9. Luck / Trophy / Sparkle Arpeggio
+    if (['🍀', '🔮', '🎯', '🎰', '🏆', '👑', '💰', '🎲', '🧿', '✨', '💎', '🌈', '🥇', '👍', '🚀'].includes(emote)) {
+      [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        const t = now + i * 0.055;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.16, t);
+        gain.gain.exponentialRampToValueAtTime(0.003, t + 0.18);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.19);
+      });
+      return;
+    }
+
+    // Default Pop
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
 
@@ -170,6 +369,101 @@ class SoundSynthesizer {
 
     osc.start(now);
     osc.stop(now + 0.05);
+  }
+
+  // Soft Music-Box Note for Background Christmas Melody
+  _playMusicNote(freq, durationSec) {
+    if (!this.ctx || !this.musicPlaying || !freq) return;
+    const now = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    const harmonic = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+
+    harmonic.type = 'triangle';
+    harmonic.frequency.setValueAtTime(freq * 2, now);
+
+    const hGain = this.ctx.createGain();
+    hGain.gain.setValueAtTime(0.012, now);
+    hGain.gain.exponentialRampToValueAtTime(0.0005, now + durationSec);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.055, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + durationSec);
+
+    osc.connect(gain);
+    harmonic.connect(hGain);
+    hGain.connect(this.ctx.destination);
+    gain.connect(this.ctx.destination);
+
+    osc.start(now);
+    harmonic.start(now);
+    osc.stop(now + durationSec + 0.02);
+    harmonic.stop(now + durationSec + 0.02);
+  }
+
+  _scheduleNextMusicNote() {
+    if (!this.musicPlaying) return;
+
+    // Gentle music-box arrangement of "Jingle Bells" (frequencies in Hz, duration in ms)
+    const melody = [
+      // E5 E5 E5 | E5 E5 E5 | E5 G5 C5 D5 | E5
+      [659.25, 280], [659.25, 280], [659.25, 560],
+      [659.25, 280], [659.25, 280], [659.25, 560],
+      [659.25, 280], [783.99, 280], [523.25, 420], [587.33, 180],
+      [659.25, 900],
+      // F5 F5 F5 F5 | F5 E5 E5 E5 E5 | E5 D5 D5 E5 | D5 G5
+      [698.46, 280], [698.46, 280], [698.46, 400], [698.46, 180],
+      [698.46, 280], [659.25, 280], [659.25, 280], [659.25, 160], [659.25, 160],
+      [659.25, 280], [587.33, 280], [587.33, 280], [659.25, 280],
+      [587.33, 520], [783.99, 560],
+      // E5 E5 E5 | E5 E5 E5 | E5 G5 C5 D5 | E5
+      [659.25, 280], [659.25, 280], [659.25, 560],
+      [659.25, 280], [659.25, 280], [659.25, 560],
+      [659.25, 280], [783.99, 280], [523.25, 420], [587.33, 180],
+      [659.25, 900],
+      // F5 F5 F5 F5 | F5 E5 E5 E5 E5 | G5 G5 F5 D5 | C5 (rest)
+      [698.46, 280], [698.46, 280], [698.46, 400], [698.46, 180],
+      [698.46, 280], [659.25, 280], [659.25, 280], [659.25, 160], [659.25, 160],
+      [783.99, 280], [783.99, 280], [698.46, 280], [587.33, 280],
+      [523.25, 950], [0, 450]
+    ];
+
+    const [freq, durMs] = melody[this.musicStep % melody.length];
+    this.musicStep++;
+
+    if (freq > 0) {
+      this._playMusicNote(freq, (durMs / 1000) * 1.15);
+    }
+
+    this.musicTimer = setTimeout(() => this._scheduleNextMusicNote(), durMs);
+  }
+
+  startChristmasMusic() {
+    if (this.musicPlaying) return true;
+    this.init();
+    this.musicPlaying = true;
+    this._scheduleNextMusicNote();
+    return true;
+  }
+
+  stopChristmasMusic() {
+    this.musicPlaying = false;
+    if (this.musicTimer) {
+      clearTimeout(this.musicTimer);
+      this.musicTimer = null;
+    }
+    return false;
+  }
+
+  toggleChristmasMusic() {
+    if (this.musicPlaying) {
+      return this.stopChristmasMusic();
+    }
+    return this.startChristmasMusic();
   }
 }
 

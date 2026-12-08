@@ -47,6 +47,7 @@ const chatForm = document.getElementById('chatForm');
 const chatInput = document.getElementById('chatInput');
 const emoteOverlay = document.getElementById('emoteOverlay');
 const btnSoundToggle = document.getElementById('btnSoundToggle');
+const btnMusicToggle = document.getElementById('btnMusicToggle');
 
 // Board Renderer
 const boardContainer = document.getElementById('ludoBoard');
@@ -63,6 +64,17 @@ btnSoundToggle.addEventListener('click', () => {
   const isMuted = sounds.toggleMute();
   btnSoundToggle.innerText = isMuted ? '🔇' : '🔊';
 });
+
+// Background Christmas Music Toggle
+if (btnMusicToggle) {
+  btnMusicToggle.addEventListener('click', () => {
+    const isPlaying = sounds.toggleChristmasMusic();
+    btnMusicToggle.innerText = isPlaying ? '🎶' : '🎵';
+    btnMusicToggle.classList.toggle('music-on', isPlaying);
+    btnMusicToggle.classList.toggle('music-off', !isPlaying);
+    btnMusicToggle.title = isPlaying ? 'Christmas Music: On (Click to turn off)' : 'Christmas Music: Off (Click to turn on)';
+  });
+}
 
 // Receive Network Info from Server (lanUrl is now only sent to the host on room creation,
 // so this handler just wires up the copy button if we receive it at connection time).
@@ -769,8 +781,9 @@ socket.on('chat-received', ({ sender, color, message }) => {
 
 // Emote Received
 socket.on('emote-received', ({ senderName, color, emote }) => {
-  sounds.playEmote();
   showFloatingEmote(senderName, color, emote);
+  // Play sound along with the floatUp enlargement (0ms -> 880ms)
+  setTimeout(() => sounds.playEmote(emote), 150);
 
   // Print in Chat for history
   const colorHex = {
@@ -784,7 +797,7 @@ socket.on('emote-received', ({ senderName, color, emote }) => {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 });
 
-// Targeted Emote Received
+// Targeted Emote Received (sound is triggered in animateTargetedEmote when it enlarges on target)
 socket.on('targeted-emote-received', ({ senderName, senderColor, receiverColor, emote }) => {
   if (boardRenderer) {
     boardRenderer.animateTargetedEmote(senderColor, receiverColor, emote);
@@ -1222,8 +1235,8 @@ function showIndividualWinCelebration(playerName, color, rank = '1st') {
   const icon = rankIcons[rank] || '🏆';
 
   if (winIcon) winIcon.innerText = icon;
-  if (winTitle) winTitle.innerText = `🎉 ${playerName} Secured ${rank} Place!`;
-  if (winSubtitle) winSubtitle.innerText = `Outstanding performance! All 4 tokens reached GOAL!`;
+  if (winTitle) winTitle.innerText = `🎅 ${playerName} Secured ${rank} Place! 🎄`;
+  if (winSubtitle) winSubtitle.innerText = `Ho Ho Ho! All 4 tokens reached GOAL!`;
 
   if (winBanner) {
     winBanner.classList.add('show');
@@ -1349,6 +1362,7 @@ function closeVictoryModal() {
 
 // STICKER PACK CATEGORIES
 const STICKER_CATEGORIES = {
+  xmas: ['🎅', '🤶', '🎄', '🎁', '⛄', '❄️', '🦌', '🔔', '🕯️', '🧦', '🍪', '🥛', '🌟', '🛷', '🥂'],
   funny: ['🤡', '🤪', '💩', '👻', '🐔', '🍌', '🍆', '🗿', '💃', '🥸', '🐽', '🦄', '🙈', '🦖', '🎃'],
   laugh: ['🤣', '💀', '🤩', '💅', '🤑', '🕶️', '🔥', '💣', '🦾', '🥳', '😎', '🎉', '🍿', '👑', '💥'],
   rage: ['🤬', '👿', '🖕', '👊', '🧂', '🐢', '🐌', '💤', '❌', '👎', '🤮', '🤐', '🥱', '⚡', '💣'],
@@ -1356,7 +1370,7 @@ const STICKER_CATEGORIES = {
   gifts: ['🧻', '💣', '🌹', '⚰️', '🔥', '🔫', '🔪', '❤️', '💋', '🫂']
 };
 
-function toggleStickerDrawer(show, defaultTab = 'funny') {
+function toggleStickerDrawer(show, defaultTab = 'xmas') {
   const modal = document.getElementById('stickerDrawerModal');
   if (!modal) return;
 

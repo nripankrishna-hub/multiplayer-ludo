@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>LAN Ludo Multiplayer - Real-Time Board Game</title>
+  <title>LAN Ludo Multiplayer - Christmas Edition</title>
   
   <!-- Modern Typography -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -20,13 +20,29 @@
 </head>
 <body>
 
+  <!-- Subtle Falling Snowflakes (Christmas Atmosphere) -->
+  <div class="snowflakes" aria-hidden="true">
+    <div class="snowflake">❄</div>
+    <div class="snowflake">❅</div>
+    <div class="snowflake">❆</div>
+    <div class="snowflake">❄</div>
+    <div class="snowflake">❅</div>
+    <div class="snowflake">❄</div>
+    <div class="snowflake">❆</div>
+    <div class="snowflake">❅</div>
+    <div class="snowflake">❄</div>
+    <div class="snowflake">❆</div>
+    <div class="snowflake">❅</div>
+    <div class="snowflake">❄</div>
+  </div>
+
   <div id="app" class="app-container">
     
     <!-- Top Header -->
     <header class="main-header">
       <div class="brand">
-        <span class="logo-icon">🎲</span>
-        <h1 class="logo-text">ONLINE MULTIPLAYER LUDO <span class="badge-tag">ULTIMATE</span></h1>
+        <span class="logo-icon">🎄</span>
+        <h1 class="logo-text">ONLINE MULTIPLAYER LUDO <span class="badge-tag">XMAS EDITION</span></h1>
       </div>
 
       <div class="network-badge" id="lanBadge" title="Click to copy LAN URL">
@@ -38,6 +54,7 @@
 
       <div class="header-controls">
         <button id="btnMicToggle" class="btn-icon" title="Toggle Microphone" style="display: none;">🎤</button>
+        <button id="btnMusicToggle" class="btn-icon music-off" title="Christmas Music: Off">🎵</button>
         <button id="btnSoundToggle" class="btn-icon" title="Toggle Sound">🔊</button>
         <div class="spectator-counter" id="spectatorBadge" style="display: none;">
           👁️ <span id="spectatorCount">0</span> Spectators
@@ -52,7 +69,7 @@
       <section id="lobbyView" class="view-panel active">
         <div class="lobby-card glassmorphism">
           <div class="lobby-header">
-            <h2>Welcome to Online Multiplayer Ludo</h2>
+            <h2>❄️ Welcome to Online Multiplayer Ludo ❄️</h2>
             <p>Play with friends on your Wi-Fi/LAN/Internet, add AI bots, or watch as a spectator!</p>
           </div>
 
@@ -266,7 +283,8 @@
           <button class="btn-close-drawer" id="btnCloseStickerDrawer">✕</button>
         </div>
         <div class="sticker-category-tabs">
-          <button class="tab-btn active" data-tab="funny">🤡 Pranks</button>
+          <button class="tab-btn active" data-tab="xmas">🎄 Xmas</button>
+          <button class="tab-btn" data-tab="funny">🤡 Pranks</button>
           <button class="tab-btn" data-tab="laugh">😂 Laugh</button>
           <button class="tab-btn" data-tab="rage">🤬 Taunts</button>
           <button class="tab-btn" data-tab="luck">🍀 Luck</button>
@@ -285,10 +303,11 @@
     <!-- Floating Individual Win Celebration Banner -->
   <div id="individualWinBanner" class="win-banner-toast">
     <div class="win-banner-content">
+      <span class="win-banner-santa" aria-hidden="true">🎅</span>
       <span class="win-banner-icon" id="winBannerIcon">🥇</span>
       <div class="win-banner-text">
-        <h3 id="winBannerTitle">🎉 Player Secured 1st Place!</h3>
-        <p id="winBannerSubtitle">Congratulations on a magnificent performance!</p>
+        <h3 id="winBannerTitle">🎅 Player Secured 1st Place! 🎄</h3>
+        <p id="winBannerSubtitle">Ho Ho Ho! Congratulations on a magnificent performance!</p>
       </div>
     </div>
   </div>
@@ -304,7 +323,7 @@
           <span class="sparkle-star s4">⭐</span>
         </div>
         
-        <h1 class="victory-title">🎉 MATCH FINISHED! 🎉</h1>
+        <h1 class="victory-title">🎅 MATCH FINISHED! 🎄</h1>
         
         <div class="champion-banner" id="championBanner">
           <span class="champ-crown">👑</span>
