@@ -99,6 +99,8 @@ let currentPort = DEFAULT_PORT;
 const rooms = new Map();
 // Map of socketId -> { roomId, role: 'player'|'spectator', color }
 const socketMap = new Map();
+// Map of roomId -> { active, endsAt, scores: Map<socketId, { name, score }>, timer }
+const santaGames = new Map();
 
 // --- SECURITY: Allowed color values (used to whitelist all color-based inputs) ---
 const VALID_COLORS = new Set(['red', 'green', 'yellow', 'blue']);
@@ -122,6 +124,9 @@ function deleteRoom(roomId, message) {
   const game = rooms.get(roomId);
   if (!game) return;
   if (game.cleanupTimer) clearTimeout(game.cleanupTimer);
+  const santa = santaGames.get(roomId);
+  if (santa && santa.timer) clearTimeout(santa.timer);
+  santaGames.delete(roomId);
   game.destroy();
   io.to(roomId).emit('room-deleted', { message });
   io.socketsLeave(roomId);
@@ -615,6 +620,101 @@ io.on('connection', (socket) => {
       senderColor: sender.color,
       receiverColor,
       emote: safeEmote
+    });
+  });
+
+  // ==========================================
+  // Spectator-Only Santa Popping Mini-Game (15s rounds)
+  // ==========================================
+  const emitToSpectators = (roomId, event, data) => {
+    const game = rooms.get(roomId);
+    if (!game) return;
+    for (const sid of game.spectators.keys()) {
+      io.to(sid).emit(event, data);
+    }
+  };
+
+  const buildSantaLeaderboard = (santa) => {
+    return Array.from(santa.scores.values())
+      .sort((a, b) => b.score - a.score);
+  };
+
+  handle('santa-game-start', () => {
+    const { user, game, roomId } = getMyRoom();
+    if (!game || !user || user.role !== 'spectator') return;
+
+    const existing = santaGames.get(roomId);
+    if (existing && existing.active) return;
+
+    const DURATION_MS = 15000;
+    const endsAt = Date.now() + DURATION_MS;
+    const scores = new Map();
+
+    // Seed all current spectators with 0 points
+    for (const [sid, spec] of game.spectators.entries()) {
+      scores.set(sid, { name: spec.name || 'Spectator', score: 0 });
+    }
+
+    const santa = { active: true, endsAt, scores, timer: null };
+    santaGames.set(roomId, santa);
+
+    emitToSpectators(roomId, 'santa-game-started', {
+      endsAt,
+      durationMs: DURATION_MS,
+      leaderboard: buildSantaLeaderboard(santa)
+    });
+
+    santa.timer = setTimeout(() => {
+      const current = santaGames.get(roomId);
+      if (!current || current !== santa) return;
+      current.active = false;
+      current.timer = null;
+
+      const leaderboard = buildSantaLeaderboard(current);
+      const top = leaderboard[0] && leaderboard[0].score > 0 ? leaderboard[0] : null;
+      emitToSpectators(roomId, 'santa-game-ended', {
+        winnerName: top ? top.name : null,
+        winnerScore: top ? top.score : 0,
+        leaderboard
+      });
+    }, DURATION_MS);
+  });
+
+  handle('santa-pop-hit', () => {
+    const { user, game, roomId } = getMyRoom();
+    if (!game || !user || user.role !== 'spectator') return;
+
+    const santa = santaGames.get(roomId);
+    if (!santa || !santa.active || Date.now() > santa.endsAt) return;
+
+    const spec = game.spectators.get(socket.id);
+    const name = (spec && spec.name) || 'Spectator';
+    const entry = santa.scores.get(socket.id) || { name, score: 0 };
+    entry.name = name;
+    entry.score += 1;
+    santa.scores.set(socket.id, entry);
+
+    emitToSpectators(roomId, 'santa-score-update', {
+      leaderboard: buildSantaLeaderboard(santa)
+    });
+  });
+
+  handle('santa-bomb-hit', () => {
+    const { user, game, roomId } = getMyRoom();
+    if (!game || !user || user.role !== 'spectator') return;
+
+    const santa = santaGames.get(roomId);
+    if (!santa || !santa.active || Date.now() > santa.endsAt) return;
+
+    const spec = game.spectators.get(socket.id);
+    const name = (spec && spec.name) || 'Spectator';
+    const entry = santa.scores.get(socket.id) || { name, score: 0 };
+    entry.name = name;
+    entry.score = Math.max(0, entry.score - 2);
+    santa.scores.set(socket.id, entry);
+
+    emitToSpectators(roomId, 'santa-score-update', {
+      leaderboard: buildSantaLeaderboard(santa)
     });
   });
 

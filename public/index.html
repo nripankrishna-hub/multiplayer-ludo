@@ -54,7 +54,12 @@
 
       <div class="header-controls">
         <button id="btnMicToggle" class="btn-icon" title="Toggle Microphone" style="display: none;">🎤</button>
-        <button id="btnMusicToggle" class="btn-icon music-off" title="Christmas Music: Off">🎵</button>
+        <div class="music-player-pill" title="Christmas Background Music">
+          <button id="btnMusicPrev" class="btn-music-nav" title="Previous Christmas BGM">⏮</button>
+          <button id="btnMusicToggle" class="btn-icon music-off" title="Christmas Music: Off">🎵</button>
+          <button id="btnMusicNext" class="btn-music-nav" title="Next Christmas BGM">⏭</button>
+          <span id="musicTrackName" class="music-track-name">Jingle Bells</span>
+        </div>
         <button id="btnSoundToggle" class="btn-icon" title="Toggle Sound">🔊</button>
         <div class="spectator-counter" id="spectatorBadge" style="display: none;">
           👁️ <span id="spectatorCount">0</span> Spectators
@@ -137,7 +142,22 @@
 
           <!-- Active Rooms List -->
           <div class="active-rooms-container">
-            <h4>📡 Available Ludo Rooms</h4>
+            <div class="rooms-header-row">
+              <h4>📡 Available Ludo Rooms</h4>
+              <span id="roomsCountBadge" class="rooms-count-badge">0 rooms</span>
+            </div>
+            <div class="rooms-toolbar">
+              <div class="room-search-box">
+                <input type="text" id="roomSearchInput" placeholder="🔍 Search by Room ID..." maxlength="12" autocomplete="off" />
+                <button type="button" id="btnClearRoomSearch" class="btn-clear-search" title="Clear search" style="display: none;">✕</button>
+              </div>
+              <div class="room-filter-pills" id="roomFilterPills">
+                <button type="button" class="filter-pill active" data-filter="all">All</button>
+                <button type="button" class="filter-pill" data-filter="WAITING">Waiting</button>
+                <button type="button" class="filter-pill" data-filter="PLAYING">Playing</button>
+                <button type="button" class="filter-pill" data-filter="RECONNECT">Saved Slot</button>
+              </div>
+            </div>
             <div id="roomsList" class="rooms-grid">
               <div class="empty-rooms">No active rooms found. Create one above!</div>
             </div>
@@ -201,6 +221,26 @@
               <div class="move-prompt" id="movePrompt">
                 Roll the dice to start your turn!
               </div>
+            </div>
+
+            <!-- SPECTATOR-ONLY SANTA POP MINI-GAME PANEL -->
+            <div id="santaGamePanel" class="santa-game-panel glassmorphism" style="display: none;">
+              <div class="santa-panel-header">
+                <span>🎅 Santa Pop Arena</span>
+                <div class="santa-header-actions">
+                  <button type="button" id="btnSantaSoundToggle" class="btn-santa-sound" title="Santa Pop Sound: On">🔊</button>
+                  <span id="santaTimerText" class="santa-timer-badge">15s</span>
+                </div>
+              </div>
+              <p class="santa-panel-desc">Pop 🎅 (+1), avoid 💣 (-2) before 15s runs out!</p>
+              <div id="santaResultBanner" class="santa-result-banner" style="display: none;"></div>
+              <div id="santaArena" class="santa-arena">
+                <div id="santaArenaHint" class="santa-arena-hint">🎄 Press Start to pop Santas!</div>
+              </div>
+              <div id="santaLeaderboard" class="santa-leaderboard"></div>
+              <button type="button" id="btnStartSantaGame" class="btn btn-primary santa-start-btn">
+                🎅 Start Santa Pop (15s)
+              </button>
             </div>
 
           </div>
@@ -271,6 +311,11 @@
       </section>
 
     </main>
+
+    <!-- Spectator-Only Leftmost Vertical Progress Bar (15s Santa Pop) -->
+    <div id="santaProgressTrack" class="santa-progress-track" style="display: none;" aria-hidden="true">
+      <div id="santaProgressFill" class="santa-progress-fill"></div>
+    </div>
 
     <!-- Emote Floating Layer for Popups -->
     <div id="emoteOverlay" class="emote-overlay"></div>

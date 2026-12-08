@@ -48,6 +48,9 @@ const chatInput = document.getElementById('chatInput');
 const emoteOverlay = document.getElementById('emoteOverlay');
 const btnSoundToggle = document.getElementById('btnSoundToggle');
 const btnMusicToggle = document.getElementById('btnMusicToggle');
+const btnMusicPrev = document.getElementById('btnMusicPrev');
+const btnMusicNext = document.getElementById('btnMusicNext');
+const musicTrackName = document.getElementById('musicTrackName');
 
 // Board Renderer
 const boardContainer = document.getElementById('ludoBoard');
@@ -65,14 +68,39 @@ btnSoundToggle.addEventListener('click', () => {
   btnSoundToggle.innerText = isMuted ? '🔇' : '🔊';
 });
 
-// Background Christmas Music Toggle
-if (btnMusicToggle) {
-  btnMusicToggle.addEventListener('click', () => {
-    const isPlaying = sounds.toggleChristmasMusic();
+function syncMusicUI(isPlaying) {
+  if (btnMusicToggle) {
     btnMusicToggle.innerText = isPlaying ? '🎶' : '🎵';
     btnMusicToggle.classList.toggle('music-on', isPlaying);
     btnMusicToggle.classList.toggle('music-off', !isPlaying);
-    btnMusicToggle.title = isPlaying ? 'Christmas Music: On (Click to turn off)' : 'Christmas Music: Off (Click to turn on)';
+    btnMusicToggle.title = isPlaying
+      ? `Playing: ${sounds.getCurrentTrackName()} (Click to pause)`
+      : `Christmas Music: Off (Click to play)`;
+  }
+  if (musicTrackName) {
+    musicTrackName.innerText = sounds.getCurrentTrackName();
+  }
+}
+
+// Background Christmas Music Toggle & Track Controls
+if (btnMusicToggle) {
+  btnMusicToggle.addEventListener('click', () => {
+    const isPlaying = sounds.toggleChristmasMusic();
+    syncMusicUI(isPlaying);
+  });
+}
+
+if (btnMusicPrev) {
+  btnMusicPrev.addEventListener('click', () => {
+    sounds.prevTrack();
+    syncMusicUI(true);
+  });
+}
+
+if (btnMusicNext) {
+  btnMusicNext.addEventListener('click', () => {
+    sounds.nextTrack();
+    syncMusicUI(true);
   });
 }
 
@@ -126,6 +154,7 @@ function leaveRoomLocally() {
   currentRoomId = null;
   currentGameState = null;
   isHost = false;
+  if (typeof stopSantaMiniGameUI === 'function') stopSantaMiniGameUI();
   returnToLobby();
 }
 
@@ -155,70 +184,134 @@ function getOrCreatePlayerId() {
 }
 
 const myPlayerId = getOrCreatePlayerId();
+let cachedRooms = [];
+let activeRoomFilter = 'all';
+
+const roomSearchInput = document.getElementById('roomSearchInput');
+const btnClearRoomSearch = document.getElementById('btnClearRoomSearch');
+const roomFilterPills = document.getElementById('roomFilterPills');
+const roomsCountBadge = document.getElementById('roomsCountBadge');
+
+if (roomSearchInput) {
+  roomSearchInput.addEventListener('input', () => {
+    if (btnClearRoomSearch) {
+      btnClearRoomSearch.style.display = roomSearchInput.value.trim() ? 'flex' : 'none';
+    }
+    renderRoomsList();
+  });
+}
+
+if (btnClearRoomSearch) {
+  btnClearRoomSearch.addEventListener('click', () => {
+    if (roomSearchInput) roomSearchInput.value = '';
+    btnClearRoomSearch.style.display = 'none';
+    renderRoomsList();
+  });
+}
+
+if (roomFilterPills) {
+  roomFilterPills.addEventListener('click', (e) => {
+    const pill = e.target.closest('.filter-pill[data-filter]');
+    if (!pill) return;
+    activeRoomFilter = pill.getAttribute('data-filter') || 'all';
+    roomFilterPills.querySelectorAll('.filter-pill').forEach(p => p.classList.remove('active'));
+    pill.classList.add('active');
+    renderRoomsList();
+  });
+}
 
 function fetchRoomsList() {
   const currentTypedName = joinPlayerName ? joinPlayerName.value.trim() : '';
   socket.emit('get-rooms', { playerId: myPlayerId, name: currentTypedName }, (rooms) => {
-    roomsList.innerHTML = '';
-    if (!rooms || rooms.length === 0) {
-      roomsList.innerHTML = '<div class="empty-rooms">No active rooms found for rejoining. Create a new room or join with a room code above!</div>';
-      return;
+    cachedRooms = Array.isArray(rooms) ? rooms : [];
+    renderRoomsList();
+  });
+}
+
+function renderRoomsList() {
+  roomsList.innerHTML = '';
+  const query = roomSearchInput ? roomSearchInput.value.trim().toUpperCase() : '';
+
+  const filtered = cachedRooms.filter(r => {
+    const roomCode = (r.roomId || r.id || '').toUpperCase();
+    if (query && !roomCode.includes(query)) return false;
+
+    if (activeRoomFilter === 'WAITING' && r.status !== 'WAITING') return false;
+    if (activeRoomFilter === 'PLAYING' && r.status !== 'PLAYING') return false;
+    if (activeRoomFilter === 'RECONNECT' && !r.hasReconnectSlot) return false;
+    return true;
+  });
+
+  if (roomsCountBadge) {
+    roomsCountBadge.textContent = filtered.length === cachedRooms.length
+      ? `${cachedRooms.length} room${cachedRooms.length === 1 ? '' : 's'}`
+      : `${filtered.length} / ${cachedRooms.length} rooms`;
+  }
+
+  if (cachedRooms.length === 0) {
+    roomsList.innerHTML = '<div class="empty-rooms">No active rooms found for rejoining. Create a new room or join with a room code above!</div>';
+    return;
+  }
+
+  if (filtered.length === 0) {
+    roomsList.innerHTML = '<div class="empty-rooms">No rooms match your search or filter.</div>';
+    return;
+  }
+
+  filtered.forEach(r => {
+    const roomCode = r.roomId || r.id;
+    const isReconnect = r.hasReconnectSlot;
+
+    const card = document.createElement('div');
+    card.className = 'room-card-item';
+
+    const infoDiv = document.createElement('div');
+    infoDiv.className = 'room-card-info';
+    infoDiv.innerHTML = `
+      <strong>ROOM: ${roomCode}</strong>
+      <div>${r.playerCount}/4 Players • ${r.status} ${isReconnect ? '• <span style="color:#15803d;font-weight:bold;">(Your Slot Saved)</span>' : ''}</div>
+    `;
+
+    const actionsDiv = document.createElement('div');
+    actionsDiv.style.display = 'flex';
+    actionsDiv.style.gap = '6px';
+    actionsDiv.style.alignItems = 'center';
+    actionsDiv.style.justifyContent = 'flex-end';
+    actionsDiv.style.flexShrink = '0';
+    actionsDiv.style.flexWrap = 'wrap';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'btn btn-secondary btn-sm';
+    copyBtn.title = 'Copy Room Code';
+    copyBtn.textContent = '📋';
+    copyBtn.addEventListener('click', function() { copyTextToClipboard(roomCode, this); });
+
+    const actionBtn = document.createElement('button');
+    if (isReconnect) {
+      actionBtn.className = 'btn btn-success btn-sm';
+      actionBtn.textContent = '🔄 Rejoin Game';
+      actionBtn.addEventListener('click', () => handleJoinAvailableRoom(roomCode, true, r.reconnectName || '', r.reconnectColor || ''));
+    } else {
+      actionBtn.className = 'btn btn-primary btn-sm';
+      actionBtn.textContent = '🎮 Join Game';
+      actionBtn.addEventListener('click', () => handleJoinAvailableRoom(roomCode, false));
     }
 
-    rooms.forEach(r => {
-      const roomCode = r.roomId || r.id;
-      const isReconnect = r.hasReconnectSlot;
+    actionsDiv.appendChild(copyBtn);
+    actionsDiv.appendChild(actionBtn);
 
-      const card = document.createElement('div');
-      card.className = 'room-card-item';
+    if (r.isHost) {
+      const deleteBtn = document.createElement('button');
+      deleteBtn.className = 'btn btn-danger btn-sm';
+      deleteBtn.title = 'Delete Room';
+      deleteBtn.textContent = '🗑️';
+      deleteBtn.addEventListener('click', () => handleDeleteRoom(roomCode));
+      actionsDiv.appendChild(deleteBtn);
+    }
 
-      const infoDiv = document.createElement('div');
-      infoDiv.className = 'room-card-info';
-      infoDiv.innerHTML = `
-        <strong>ROOM: ${roomCode}</strong>
-        <div>${r.playerCount}/4 Players • ${r.status} ${isReconnect ? '• <span style="color:#4ade80;font-weight:bold;">(Your Slot Saved)</span>' : ''}</div>
-      `;
-
-      const actionsDiv = document.createElement('div');
-      actionsDiv.style.display = 'flex';
-      actionsDiv.style.gap = '6px';
-      actionsDiv.style.alignItems = 'center';
-      actionsDiv.style.flexShrink = '0';
-      actionsDiv.style.flexWrap = 'wrap';
-
-      const copyBtn = document.createElement('button');
-      copyBtn.className = 'btn btn-secondary btn-sm';
-      copyBtn.title = 'Copy Room Code';
-      copyBtn.textContent = '📋';
-      copyBtn.addEventListener('click', function() { copyTextToClipboard(roomCode, this); });
-
-      const actionBtn = document.createElement('button');
-      if (isReconnect) {
-        actionBtn.className = 'btn btn-success btn-sm';
-        actionBtn.textContent = '🔄 Rejoin Game';
-        actionBtn.addEventListener('click', () => handleJoinAvailableRoom(roomCode, true, r.reconnectName || '', r.reconnectColor || ''));
-      } else {
-        actionBtn.className = 'btn btn-primary btn-sm';
-        actionBtn.textContent = '🎮 Join Game';
-        actionBtn.addEventListener('click', () => handleJoinAvailableRoom(roomCode, false));
-      }
-
-      actionsDiv.appendChild(copyBtn);
-      actionsDiv.appendChild(actionBtn);
-
-      if (r.isHost) {
-        const deleteBtn = document.createElement('button');
-        deleteBtn.className = 'btn btn-danger btn-sm';
-        deleteBtn.title = 'Delete Room';
-        deleteBtn.textContent = '🗑️';
-        deleteBtn.addEventListener('click', () => handleDeleteRoom(roomCode));
-        actionsDiv.appendChild(deleteBtn);
-      }
-
-      card.appendChild(infoDiv);
-      card.appendChild(actionsDiv);
-      roomsList.appendChild(card);
-    });
+    card.appendChild(infoDiv);
+    card.appendChild(actionsDiv);
+    roomsList.appendChild(card);
   });
 }
 
@@ -782,8 +875,8 @@ socket.on('chat-received', ({ sender, color, message }) => {
 // Emote Received
 socket.on('emote-received', ({ senderName, color, emote }) => {
   showFloatingEmote(senderName, color, emote);
-  // Play sound along with the floatUp enlargement (0ms -> 880ms)
-  setTimeout(() => sounds.playEmote(emote), 150);
+  // Play sound the moment the emoticon starts growing (0% -> 40% of floatUp)
+  sounds.playEmote(emote);
 
   // Print in Chat for history
   const colorHex = {
@@ -840,6 +933,19 @@ function updateGameUI(state) {
   // Spectator badge
   spectatorBadge.style.display = spectatorsCount > 0 ? 'inline-flex' : 'none';
   spectatorCount.innerText = spectatorsCount;
+
+  // Spectator-only Santa Pop Mini-Game Panel (hide room-info & dice controls for spectators)
+  const roomInfoBar = document.querySelector('.room-info-bar');
+  const controlsBar = document.querySelector('.controls-bar');
+  const santaPanel = document.getElementById('santaGamePanel');
+  const isSpec = myRole === 'spectator';
+
+  if (roomInfoBar) roomInfoBar.style.display = isSpec ? 'none' : 'flex';
+  if (controlsBar) controlsBar.style.display = isSpec ? 'none' : 'flex';
+  if (santaPanel) santaPanel.style.display = isSpec ? 'flex' : 'none';
+  if (!isSpec && typeof stopSantaMiniGameUI === 'function') {
+    stopSantaMiniGameUI();
+  }
 
   // Turn status banner
   // Turn status banner
@@ -1462,3 +1568,184 @@ window.clearChatMessages = function() {
     chatMessages.appendChild(sysMsg);
   }
 };
+
+// ==========================================================================
+// SPECTATOR-ONLY SANTA POP MINI-GAME (15s Rounds, Non-Blocking)
+// ==========================================================================
+const santaProgressTrack = document.getElementById('santaProgressTrack');
+const santaProgressFill = document.getElementById('santaProgressFill');
+const santaArena = document.getElementById('santaArena');
+const santaArenaHint = document.getElementById('santaArenaHint');
+const btnStartSantaGame = document.getElementById('btnStartSantaGame');
+const btnSantaSoundToggle = document.getElementById('btnSantaSoundToggle');
+const santaTimerText = document.getElementById('santaTimerText');
+const santaResultBanner = document.getElementById('santaResultBanner');
+const santaLeaderboardEl = document.getElementById('santaLeaderboard');
+
+let santaSpawnInterval = null;
+let santaRafId = null;
+let santaGameMuted = false;
+
+if (btnSantaSoundToggle) {
+  btnSantaSoundToggle.addEventListener('click', () => {
+    santaGameMuted = !santaGameMuted;
+    btnSantaSoundToggle.innerText = santaGameMuted ? '🔇' : '🔊';
+    btnSantaSoundToggle.classList.toggle('muted', santaGameMuted);
+    btnSantaSoundToggle.title = santaGameMuted ? 'Santa Pop Sound: Off' : 'Santa Pop Sound: On';
+  });
+}
+
+function renderSantaLeaderboard(leaderboard) {
+  if (!santaLeaderboardEl) return;
+  santaLeaderboardEl.innerHTML = '';
+  if (!Array.isArray(leaderboard) || leaderboard.length === 0) return;
+
+  leaderboard.slice(0, 5).forEach((entry, idx) => {
+    const row = document.createElement('div');
+    row.className = 'santa-lb-row';
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = `${idx === 0 && entry.score > 0 ? '👑 ' : ''}${entry.name}`;
+    const scoreSpan = document.createElement('strong');
+    scoreSpan.textContent = `${entry.score} pts`;
+    row.appendChild(nameSpan);
+    row.appendChild(scoreSpan);
+    santaLeaderboardEl.appendChild(row);
+  });
+}
+
+function stopSantaMiniGameUI() {
+  if (santaSpawnInterval) {
+    clearInterval(santaSpawnInterval);
+    santaSpawnInterval = null;
+  }
+  if (santaRafId) {
+    cancelAnimationFrame(santaRafId);
+    santaRafId = null;
+  }
+  if (santaArena) {
+    santaArena.querySelectorAll('.santa-pop-target, .santa-hit-float').forEach(el => el.remove());
+  }
+  if (santaArenaHint) {
+    santaArenaHint.style.display = 'block';
+  }
+  if (santaProgressTrack) {
+    santaProgressTrack.style.display = 'none';
+  }
+  if (santaProgressFill) {
+    santaProgressFill.style.height = '100%';
+    santaProgressFill.classList.remove('warning', 'danger');
+  }
+  if (btnStartSantaGame) {
+    btnStartSantaGame.disabled = false;
+  }
+  if (santaTimerText) {
+    santaTimerText.innerText = '15s';
+  }
+}
+
+function spawnSantaMask() {
+  if (!santaArena || myRole !== 'spectator') return;
+
+  const isBomb = Math.random() < 0.28;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = isBomb ? 'santa-pop-target bomb' : 'santa-pop-target';
+  btn.textContent = isBomb ? '💣' : '🎅';
+  btn.title = isBomb ? 'Avoid Bomb! (-2)' : 'Pop Santa (+1)';
+
+  const w = Math.max(120, santaArena.clientWidth - 68);
+  const h = Math.max(120, santaArena.clientHeight - 68);
+  const x = 6 + Math.random() * w;
+  const y = 6 + Math.random() * h;
+
+  btn.style.left = `${x}px`;
+  btn.style.top = `${y}px`;
+
+  let clicked = false;
+  const removeTimer = setTimeout(() => {
+    if (!clicked && btn.parentNode) btn.remove();
+  }, 1250);
+
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (clicked) return;
+    clicked = true;
+    clearTimeout(removeTimer);
+    btn.remove();
+
+    if (!santaGameMuted && myRole === 'spectator' && typeof sounds !== 'undefined' && sounds.playEmote) {
+      sounds.playEmote(isBomb ? '💣' : '🎅');
+    }
+
+    // Visual +1 / -2 feedback inside arena
+    const hitEl = document.createElement('div');
+    hitEl.className = isBomb ? 'santa-hit-float bomb-hit' : 'santa-hit-float';
+    hitEl.textContent = isBomb ? '-2 💥' : '+1 🎅';
+    hitEl.style.left = `${x + 28}px`;
+    hitEl.style.top = `${y + 10}px`;
+    santaArena.appendChild(hitEl);
+    setTimeout(() => hitEl.remove(), 650);
+
+    socket.emit(isBomb ? 'santa-bomb-hit' : 'santa-pop-hit');
+  });
+
+  santaArena.appendChild(btn);
+}
+
+if (btnStartSantaGame) {
+  btnStartSantaGame.addEventListener('click', () => {
+    if (myRole !== 'spectator') return;
+    socket.emit('santa-game-start');
+  });
+}
+
+socket.on('santa-game-started', ({ endsAt, durationMs, leaderboard }) => {
+  if (myRole !== 'spectator') return;
+
+  stopSantaMiniGameUI();
+  if (santaResultBanner) santaResultBanner.style.display = 'none';
+  if (santaArenaHint) santaArenaHint.style.display = 'none';
+  if (btnStartSantaGame) btnStartSantaGame.disabled = true;
+  if (santaProgressTrack) santaProgressTrack.style.display = 'block';
+  renderSantaLeaderboard(leaderboard);
+
+  const total = durationMs || 15000;
+  const updateProgress = () => {
+    const remaining = Math.max(0, endsAt - Date.now());
+    const pct = Math.max(0, Math.min(100, (remaining / total) * 100));
+    if (santaProgressFill) {
+      santaProgressFill.style.height = `${pct}%`;
+      santaProgressFill.classList.toggle('warning', remaining <= 8000 && remaining > 4000);
+      santaProgressFill.classList.toggle('danger', remaining <= 4000);
+    }
+    if (santaTimerText) {
+      santaTimerText.innerText = `${Math.ceil(remaining / 1000)}s`;
+    }
+    if (remaining > 0) {
+      santaRafId = requestAnimationFrame(updateProgress);
+    }
+  };
+  santaRafId = requestAnimationFrame(updateProgress);
+
+  spawnSantaMask();
+  santaSpawnInterval = setInterval(spawnSantaMask, 750);
+});
+
+socket.on('santa-score-update', ({ leaderboard }) => {
+  if (myRole !== 'spectator') return;
+  renderSantaLeaderboard(leaderboard);
+});
+
+socket.on('santa-game-ended', ({ winnerName, winnerScore, leaderboard }) => {
+  if (myRole !== 'spectator') return;
+
+  stopSantaMiniGameUI();
+  renderSantaLeaderboard(leaderboard);
+
+  if (santaResultBanner) {
+    santaResultBanner.style.display = 'block';
+    santaResultBanner.textContent = winnerName
+      ? `🏆 ${winnerName} scored the most (${winnerScore} pts)!`
+      : `❄️ Time's up! No Santas popped.`;
+  }
+});

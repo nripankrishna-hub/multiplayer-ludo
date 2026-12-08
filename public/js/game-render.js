@@ -718,27 +718,34 @@ class BoardRenderer {
     el.style.transition = 'none'; // Prevent CSS transitions from conflicting
     document.body.appendChild(el);
 
-    // Use Web Animations API for guaranteed sequence
+    // Use two chained Web Animations so the sound fires on the exact frame it reaches (endX, endY)
     try {
-      const animation = el.animate([
+      const flight = el.animate([
         { transform: `translate(${startX}px, ${startY}px) translate(-50%, -50%) scale(0.1)`, opacity: 0 },
-        { transform: `translate(${startX}px, ${startY}px) translate(-50%, -50%) scale(2.0)`, opacity: 1, offset: 0.15 },
-        { transform: `translate(${endX}px, ${endY}px) translate(-50%, -50%) scale(1.5)`, opacity: 1, offset: 0.85 },
-        { transform: `translate(${endX}px, ${endY}px) translate(-50%, -50%) scale(3.0)`, opacity: 0, offset: 1 }
+        { transform: `translate(${startX}px, ${startY}px) translate(-50%, -50%) scale(2.0)`, opacity: 1, offset: 0.18 },
+        { transform: `translate(${endX}px, ${endY}px) translate(-50%, -50%) scale(1.5)`, opacity: 1, offset: 1 }
       ], {
-        duration: 2500,
+        duration: 1400,
         easing: 'cubic-bezier(0.25, 1, 0.5, 1)',
         fill: 'forwards'
       });
 
-      // Play distinguished emoticon sound along with the target enlargement (2125ms -> 2500ms)
-      setTimeout(() => {
+      flight.onfinish = () => {
         if (typeof sounds !== 'undefined' && sounds.playEmote) {
           sounds.playEmote(emote);
         }
-      }, 2050);
 
-      animation.onfinish = () => el.remove();
+        const impact = el.animate([
+          { transform: `translate(${endX}px, ${endY}px) translate(-50%, -50%) scale(1.5)`, opacity: 1 },
+          { transform: `translate(${endX}px, ${endY}px) translate(-50%, -50%) scale(3.0)`, opacity: 0 }
+        ], {
+          duration: 450,
+          easing: 'ease-out',
+          fill: 'forwards'
+        });
+
+        impact.onfinish = () => el.remove();
+      };
     } catch (e) {
       console.error('Animation failed:', e);
       el.remove();
