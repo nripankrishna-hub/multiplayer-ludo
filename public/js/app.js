@@ -1665,10 +1665,6 @@ function pushSpectatorDiceLog(color, diceValue) {
   spectatorDiceTrack.insertBefore(ball, spectatorDiceTrack.firstChild);
   spectatorDiceTrack.scrollLeft = 0;
 
-  while (spectatorDiceTrack.children.length > 14) {
-    spectatorDiceTrack.lastElementChild.remove();
-  }
-
   if (santaBagBadge) {
     santaBagBadge.classList.remove('pulling');
     void santaBagBadge.offsetWidth;
@@ -1679,6 +1675,15 @@ function pushSpectatorDiceLog(color, diceValue) {
 function clearSpectatorDiceLog() {
   if (!spectatorDiceTrack) return;
   spectatorDiceTrack.innerHTML = '<span class="dice-log-empty">Waiting for dice roll...</span>';
+}
+
+if (spectatorDiceTrack) {
+  spectatorDiceTrack.addEventListener('wheel', (e) => {
+    if (e.deltaY !== 0) {
+      e.preventDefault();
+      spectatorDiceTrack.scrollLeft += e.deltaY;
+    }
+  }, { passive: false });
 }
 
 // ==========================================================================

@@ -950,11 +950,22 @@ body {
   gap: 8px;
   flex: 1;
   overflow-x: auto;
-  padding: 3px 4px;
-  scrollbar-width: none;
+  padding: 4px 4px 6px 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(220, 38, 38, 0.4) transparent;
 }
 .spectator-dice-track::-webkit-scrollbar {
-  display: none;
+  height: 5px;
+}
+.spectator-dice-track::-webkit-scrollbar-track {
+  background: transparent;
+}
+.spectator-dice-track::-webkit-scrollbar-thumb {
+  background: rgba(220, 38, 38, 0.35);
+  border-radius: 999px;
+}
+.spectator-dice-track::-webkit-scrollbar-thumb:hover {
+  background: rgba(220, 38, 38, 0.6);
 }
 
 .dice-log-empty {
