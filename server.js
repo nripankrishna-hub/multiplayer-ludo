@@ -233,14 +233,14 @@ io.on('connection', (socket) => {
     return { name: 'Guest', color: 'spectator' };
   };
 
-  // Get active rooms list (ONLY returns rooms where the requesting user is a part of as host/player/spectator)
+  // Get active rooms list (returns active WAITING / PLAYING rooms so spectators can discover & watch, plus user's own rooms)
   handle('get-rooms', (payload, reply) => {
     const { playerId, name } = asObject(payload);
     const safePlayerId = typeof playerId === 'string' ? playerId.slice(0, 64) : null;
     const safeName = typeof name === 'string' ? name.slice(0, MAX_NAME_LEN) : null;
 
     const list = Array.from(rooms.values())
-      .filter(r => r.isUserInRoom(safePlayerId, safeName, socket.id))
+      .filter(r => r.status !== 'FINISHED' || r.isUserInRoom(safePlayerId, safeName, socket.id))
       .map(r => {
         const existingPlayer = r.findPlayerToReconnect(safePlayerId, safeName);
         const isSpectator = r.spectators.has(socket.id);

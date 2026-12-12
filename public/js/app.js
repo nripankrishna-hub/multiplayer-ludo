@@ -155,6 +155,7 @@ function leaveRoomLocally() {
   currentGameState = null;
   isHost = false;
   if (typeof stopSantaMiniGameUI === 'function') stopSantaMiniGameUI();
+  if (typeof clearSpectatorDiceLog === 'function') clearSpectatorDiceLog();
   returnToLobby();
 }
 
@@ -346,9 +347,13 @@ function renderRoomsList() {
       actionBtn.className = 'btn btn-success btn-sm';
       actionBtn.textContent = '🔄 Rejoin Game';
       actionBtn.addEventListener('click', () => handleJoinAvailableRoom(roomCode, true, r.reconnectName || '', r.reconnectColor || ''));
+    } else if (r.status === 'PLAYING' || r.playerCount >= 4) {
+      actionBtn.className = 'btn btn-secondary btn-sm';
+      actionBtn.textContent = '👁️ Watch';
+      actionBtn.addEventListener('click', () => handleJoinAvailableRoom(roomCode, false));
     } else {
       actionBtn.className = 'btn btn-primary btn-sm';
-      actionBtn.textContent = '🎮 Join Game';
+      actionBtn.textContent = '🎮 Join / Watch';
       actionBtn.addEventListener('click', () => handleJoinAvailableRoom(roomCode, false));
     }
 
@@ -812,6 +817,7 @@ socket.on('game-state', (state) => {
 socket.on('dice-rolled', ({ color, result }) => {
   if (result && result.diceValue) {
     setDiceFace(result.diceValue, true);
+    pushSpectatorDiceLog(color, result.diceValue);
   }
   if (color === myColor) {
     sounds.playDiceRoll();
@@ -871,7 +877,10 @@ socket.on('token-moved', (res) => {
 socket.on('bot-action', (action) => {
   if (action.type === 'ROLL') {
     sounds.playDiceRoll();
-    if (action.result && action.result.diceValue) setDiceFace(action.result.diceValue, true);
+    if (action.result && action.result.diceValue) {
+      setDiceFace(action.result.diceValue, true);
+      pushSpectatorDiceLog(action.color, action.result.diceValue);
+    }
   } else if (action.type === 'MOVE' && action.result) {
     const res = action.result;
     if (res.success && res.oldStep !== undefined && res.newStep !== undefined) {
@@ -1005,6 +1014,8 @@ function updateGameUI(state) {
   if (roomInfoBar) roomInfoBar.style.display = isSpec ? 'none' : 'flex';
   if (controlsBar) controlsBar.style.display = isSpec ? 'none' : 'flex';
   if (santaPanel) santaPanel.style.display = isSpec ? 'flex' : 'none';
+  const specDiceBanner = document.getElementById('spectatorDiceBanner');
+  if (specDiceBanner) specDiceBanner.style.display = 'flex';
   if (!isSpec && typeof stopSantaMiniGameUI === 'function') {
     stopSantaMiniGameUI();
   }
@@ -1630,6 +1641,45 @@ window.clearChatMessages = function() {
     chatMessages.appendChild(sysMsg);
   }
 };
+
+const spectatorDiceTrack = document.getElementById('spectatorDiceTrack');
+const santaBagBadge = document.getElementById('santaBagBadge');
+
+function pushSpectatorDiceLog(color, diceValue) {
+  if (!spectatorDiceTrack || !diceValue) return;
+  const VALID = ['red', 'green', 'yellow', 'blue'];
+  const safeColor = VALID.includes(color) ? color : 'red';
+
+  const emptyMsg = spectatorDiceTrack.querySelector('.dice-log-empty');
+  if (emptyMsg) emptyMsg.remove();
+
+  // Remove .newest from previous balls so only the newly pulled ball animates
+  spectatorDiceTrack.querySelectorAll('.dice-log-ball.newest').forEach(b => b.classList.remove('newest'));
+
+  const ball = document.createElement('div');
+  ball.className = `dice-log-ball ${safeColor} newest`;
+  ball.textContent = String(diceValue);
+  ball.title = `${safeColor.toUpperCase()} rolled ${diceValue}`;
+
+  // Insert at leftmost position (right next to Santa's bag), shifting older balls right
+  spectatorDiceTrack.insertBefore(ball, spectatorDiceTrack.firstChild);
+  spectatorDiceTrack.scrollLeft = 0;
+
+  while (spectatorDiceTrack.children.length > 14) {
+    spectatorDiceTrack.lastElementChild.remove();
+  }
+
+  if (santaBagBadge) {
+    santaBagBadge.classList.remove('pulling');
+    void santaBagBadge.offsetWidth;
+    santaBagBadge.classList.add('pulling');
+  }
+}
+
+function clearSpectatorDiceLog() {
+  if (!spectatorDiceTrack) return;
+  spectatorDiceTrack.innerHTML = '<span class="dice-log-empty">Waiting for dice roll...</span>';
+}
 
 // ==========================================================================
 // SPECTATOR-ONLY SANTA POP MINI-GAME (15s Rounds, Non-Blocking)
