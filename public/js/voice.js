@@ -15,6 +15,7 @@ class WebRTCVoiceManager {
     this.btnMicToggle = document.getElementById('btnMicToggle');
     this.audioContainer = document.getElementById('audioPeersContainer');
     this.isMuted = false;
+    this.notifiedVoiceFail = false;
 
     // Use Google's public STUN servers for standard NAT traversal
     // Use OpenRelay TURN servers for strict firewalls/Symmetric NAT (Cellular Data)
@@ -264,8 +265,18 @@ class WebRTCVoiceManager {
 
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed') {
-        console.error('WebRTC Connection Failed. Symmetric NAT / Strict Firewall detected.');
-        alert('Voice chat connection failed. Your mobile carrier or Wi-Fi firewall may be blocking direct P2P connections (Symmetric NAT).');
+        console.warn('WebRTC Connection Failed. Symmetric NAT / Strict Firewall detected.');
+        if (!this.notifiedVoiceFail) {
+          this.notifiedVoiceFail = true;
+          const chatBox = document.getElementById('chatMessages');
+          if (chatBox) {
+            const note = document.createElement('div');
+            note.className = 'chat-system-msg';
+            note.textContent = 'System: Voice chat could not connect to a peer (blocked by firewall/NAT).';
+            chatBox.appendChild(note);
+            chatBox.scrollTop = chatBox.scrollHeight;
+          }
+        }
         this.removePeer(targetSocketId);
       } else if (pc.connectionState === 'closed') {
         // 'disconnected' is often transient (network blip) and recovers on its own
