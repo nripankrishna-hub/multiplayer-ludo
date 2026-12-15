@@ -181,6 +181,7 @@ body {
   letter-spacing: 0.5px;
   background: linear-gradient(135deg, #dc2626, #15803d, #d97706);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
@@ -1963,6 +1964,7 @@ body {
   font-family: var(--font-display);
   background: linear-gradient(135deg, #dc2626, #d97706, #15803d);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
   margin: 0;
 }
