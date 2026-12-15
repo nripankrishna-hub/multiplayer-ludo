@@ -518,13 +518,20 @@ function setupEventListeners() {
     const botCountSelect = document.getElementById('hostBotCount');
     const botCount = botCountSelect ? parseInt(botCountSelect.value, 10) : 3;
 
-    socket.emit('create-room', { name, color, turnTimerDuration: 20, botCount, playerId: myPlayerId }, (res) => {
+    const voiceSelect = document.getElementById('hostVoiceEnabled');
+    const voiceEnabled = voiceSelect ? voiceSelect.value !== 'false' : true;
+
+    socket.emit('create-room', { name, color, turnTimerDuration: 20, botCount, playerId: myPlayerId, voiceEnabled }, (res) => {
       if (res.success) {
         myName = name;
         myRole = 'player';
         myColor = res.color;
         currentRoomId = res.roomId;
         isHost = true;
+
+        if (typeof VoiceManager !== 'undefined' && typeof VoiceManager.setRoomVoiceEnabled === 'function') {
+          VoiceManager.setRoomVoiceEnabled(res.voiceEnabled !== false, res.roomId);
+        }
 
         // SECURITY: lanUrl is now only sent to the host (not broadcast to all clients)
         if (res.lanUrl) setLanUrl(res.lanUrl);
@@ -620,6 +627,18 @@ function setupEventListeners() {
   const btnFinishGame = document.getElementById('btnFinishGame');
   if (btnFinishGame) {
     btnFinishGame.addEventListener('click', forceFinishGame);
+  }
+
+  const btnToggleRoomVoice = document.getElementById('btnToggleRoomVoice');
+  if (btnToggleRoomVoice) {
+    btnToggleRoomVoice.addEventListener('click', () => {
+      if (!isHost || !currentRoomId) return;
+      socket.emit('toggle-voice-chat', { roomId: currentRoomId }, (res) => {
+        if (res && !res.success && res.message) {
+          alert(res.message);
+        }
+      });
+    });
   }
 
   // Roll Dice Button (ONLY enabled on player's active turn)
@@ -999,6 +1018,18 @@ function updateGameUI(state) {
   if (btnFinishGame) {
     // Only show during active game for host
     btnFinishGame.style.display = (isHost && status === 'PLAYING') ? 'inline-flex' : 'none';
+  }
+
+  const voiceEnabled = state.voiceEnabled !== false;
+  const btnToggleRoomVoice = document.getElementById('btnToggleRoomVoice');
+  if (btnToggleRoomVoice) {
+    btnToggleRoomVoice.style.display = isHost ? 'inline-flex' : 'none';
+    btnToggleRoomVoice.innerText = voiceEnabled ? '🎤 Voice: ON' : '🔇 Voice: OFF';
+    btnToggleRoomVoice.classList.toggle('btn-secondary', voiceEnabled);
+    btnToggleRoomVoice.classList.toggle('btn-danger', !voiceEnabled);
+  }
+  if (typeof VoiceManager !== 'undefined' && typeof VoiceManager.setRoomVoiceEnabled === 'function') {
+    VoiceManager.setRoomVoiceEnabled(voiceEnabled, currentRoomId);
   }
 
   // Spectator badge

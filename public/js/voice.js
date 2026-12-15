@@ -16,6 +16,7 @@ class WebRTCVoiceManager {
     this.audioContainer = document.getElementById('audioPeersContainer');
     this.isMuted = false;
     this.notifiedVoiceFail = false;
+    this.roomVoiceEnabled = true;
 
     // Use Google's public STUN servers for standard NAT traversal
     // Use OpenRelay TURN servers for strict firewalls/Symmetric NAT (Cellular Data)
@@ -113,6 +114,7 @@ class WebRTCVoiceManager {
   }
 
   async joinRoom(roomId, isManualTap = false) {
+    if (!this.roomVoiceEnabled) return;
     // (Re)joining: drop existing connections and tell peers, so they build fresh ones
     // that include our microphone track instead of reusing stale connections.
     if (this.roomId) {
@@ -177,6 +179,19 @@ class WebRTCVoiceManager {
       this.removePeer(socketId);
     }
     this.pendingCandidates.clear();
+  }
+
+  setRoomVoiceEnabled(enabled, roomId) {
+    const next = enabled !== false;
+    if (this.roomVoiceEnabled === next) return;
+    this.roomVoiceEnabled = next;
+
+    if (!next) {
+      this.leaveRoom();
+      if (this.btnMicToggle) this.btnMicToggle.style.display = 'none';
+    } else if (roomId && !this.roomId) {
+      this.joinRoom(roomId);
+    }
   }
 
   leaveRoom() {

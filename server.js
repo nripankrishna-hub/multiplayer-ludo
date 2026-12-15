@@ -233,14 +233,14 @@ io.on('connection', (socket) => {
     return { name: 'Guest', color: 'spectator' };
   };
 
-  // Get active rooms list (returns active WAITING / PLAYING rooms so spectators can discover & watch, plus user's own rooms)
+  // Get active rooms list (ONLY returns rooms where the requesting user is a part of as host/player/spectator)
   handle('get-rooms', (payload, reply) => {
     const { playerId, name } = asObject(payload);
     const safePlayerId = typeof playerId === 'string' ? playerId.slice(0, 64) : null;
     const safeName = typeof name === 'string' ? name.slice(0, MAX_NAME_LEN) : null;
 
     const list = Array.from(rooms.values())
-      .filter(r => r.status !== 'FINISHED' || r.isUserInRoom(safePlayerId, safeName, socket.id))
+      .filter(r => r.isUserInRoom(safePlayerId, safeName, socket.id))
       .map(r => {
         const existingPlayer = r.findPlayerToReconnect(safePlayerId, safeName);
         const isSpectator = r.spectators.has(socket.id);
@@ -284,20 +284,21 @@ io.on('connection', (socket) => {
 
   // Create Room
   handle('create-room', (payload, reply) => {
-    const { name, color, turnTimerDuration, botCount, playerId } = asObject(payload);
+    const { name, color, turnTimerDuration, botCount, playerId, voiceEnabled } = asObject(payload);
     // --- SECURITY: Validate & sanitize inputs ---
     const safeName = (typeof name === 'string' ? name.trim() : 'Player').slice(0, MAX_NAME_LEN) || 'Player';
     const safeColor = VALID_COLORS.has(color) ? color : 'red';
     const safeBotCount = Math.max(0, Math.min(3, parseInt(botCount, 10) || 0));
     const safeTurnTimer = Math.max(0, Math.min(300, parseInt(turnTimerDuration, 10) || 0));
     const safePlayerId = (typeof playerId === 'string' ? playerId.slice(0, 64) : null);
+    const safeVoiceEnabled = voiceEnabled !== false;
 
     let roomId = generateRoomId();
     while (rooms.has(roomId)) {
       roomId = generateRoomId();
     }
 
-    const game = new LudoEngine(roomId, { turnTimerDuration: safeTurnTimer, botCount: safeBotCount });
+    const game = new LudoEngine(roomId, { turnTimerDuration: safeTurnTimer, botCount: safeBotCount, voiceEnabled: safeVoiceEnabled });
 
     // Attach bot action, auto-move & state change listeners
     game.onBotAction = (action) => {
@@ -334,7 +335,7 @@ io.on('connection', (socket) => {
     console.log(`🎮 Room ${roomId} created by ${safeName} (${result.color}) IP: ${clientIp}`);
 
     // SECURITY: lanUrl is returned ONLY to the host (creator), not broadcast to all clients
-    reply({ success: true, roomId, color: result.color, lanUrl: `http://${LAN_IP}:${currentPort}` });
+    reply({ success: true, roomId, color: result.color, voiceEnabled: game.voiceEnabled, lanUrl: `http://${LAN_IP}:${currentPort}` });
 
     broadcastGameState(roomId);
   });
@@ -556,6 +557,18 @@ io.on('connection', (socket) => {
     broadcastGameState(roomId);
   });
 
+  // Host Global Toggle for Room Voice Chat
+  handle('toggle-voice-chat', (payload, reply) => {
+    const { game, roomId } = getMyRoom();
+    if (!game) return reply({ success: false, message: 'Room not found' });
+    if (game.hostSocketId !== socket.id) return reply({ success: false, message: 'Only the host can toggle voice chat' });
+
+    game.voiceEnabled = !game.voiceEnabled;
+    game.logHistory(game.voiceEnabled ? '🎤 Host turned voice chat ON.' : '🔇 Host turned voice chat OFF.');
+    broadcastGameState(roomId);
+    reply({ success: true, voiceEnabled: game.voiceEnabled });
+  });
+
   // Chat message
   handle('send-chat', (payload) => {
     const { message } = asObject(payload);
@@ -730,8 +743,8 @@ io.on('connection', (socket) => {
   };
 
   handle('webrtc-join', () => {
-    const { roomId } = getMyRoom();
-    if (!roomId) return;
+    const { game, roomId } = getMyRoom();
+    if (!roomId || !game || !game.voiceEnabled) return;
     socket.to(roomId).emit('webrtc-join', { socketId: socket.id });
   });
 

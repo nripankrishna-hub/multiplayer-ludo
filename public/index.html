@@ -104,6 +104,13 @@
                   <option value="0">0 Bots (Humans Only)</option>
                 </select>
               </div>
+              <div class="form-group">
+                <label for="hostVoiceEnabled">🎤 Voice Chat:</label>
+                <select id="hostVoiceEnabled" class="form-select">
+                  <option value="true" selected>On (Allowed for Room)</option>
+                  <option value="false">Off (Disabled for Room)</option>
+                </select>
+              </div>
               <button id="btnCreateRoom" class="btn btn-primary glow-button">
                 🚀 Create Room & Host
               </button>
@@ -195,6 +202,9 @@
                 </button>
                 <button id="btnFinishGame" class="btn btn-warning host-only-btn" style="display: none;">
                   🏁 Finish Game
+                </button>
+                <button id="btnToggleRoomVoice" class="btn btn-secondary host-only-btn" style="display: none;" title="Turn Voice Chat On/Off for everyone">
+                  🎤 Voice: ON
                 </button>
               </div>
             </div>
